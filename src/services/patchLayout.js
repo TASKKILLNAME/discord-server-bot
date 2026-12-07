@@ -1,11 +1,11 @@
 const {
   ContainerBuilder,
+  SectionBuilder,
   TextDisplayBuilder,
   SeparatorBuilder,
   SeparatorSpacingSize,
   MediaGalleryBuilder,
   MediaGalleryItemBuilder,
-  ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
   MessageFlags,
@@ -119,15 +119,77 @@ function sectionFields(summary) {
 }
 
 // ============================================
-// 패치 카드 (Components V2, 2026-12-07 사용자 확정 "B-1 정리판")
+// 패치 카드 (Components V2 · 컬러 블록형 다중 컨테이너)
 // ============================================
-// 배너 → "게임 패치노트" 머리말 → 큰 제목(26.23 패치) → 요약 1~2문장
-// → 섹션(작은 제목 + 한 줄 목록) → 꼬리말 + [원문 보기] 버튼.
-// 원문은 버튼으로 연결하므로 링크 메시지를 따로 보내지 않는다(배너가 두 번 뜨지 않게).
-// V2 메시지는 텍스트 합계 4000자·컴포넌트 40개 제한이 있어 길면 카드를 이어서 보낸다.
+// 헤더(골드: 배너 + 제목·요약 + 우측 [원문 보기] 버튼 + 규모 요약 바)
+// → 섹션별 컬러 컨테이너(상향 초록 · 하향 빨강 · 조정 주황 · 아이템/스킨 블루)
+// → 마지막 컨테이너 하단 꼬리말. 변경 없는 섹션은 컨테이너를 생략한다.
+// V2 메시지는 텍스트 합계 4000자·컴포넌트 40개 제한이 있어 길면 컨테이너 단위로 카드를 이어 보낸다.
 
 const CARD_TEXT_BUDGET = 3700;
-const CARD_MAX_PIECES = 14;
+const CARD_MAX_COMPONENTS = 34;
+const TAIL_COMPONENT_RESERVE = 4;
+
+const HEADER_COLOR = 0xc89b3c; // LoL Gold
+const SECTION_COLORS = {
+  '챔피언 상향': 0x2ecc71, // Emerald Green
+  '유닛 상향': 0x2ecc71,
+  '챔피언 하향': 0xe74c3c, // Coral Red
+  '유닛 하향': 0xe74c3c,
+  '챔피언 조정': 0xf39c12, // Amber
+  '유닛 조정': 0xf39c12,
+  '아이템 변경': 0x5865f2, // Slate Blurple
+  '신규 스킨': 0x5865f2,
+};
+const SECTION_PREFIX = {
+  '챔피언 상향': '▲ ',
+  '유닛 상향': '▲ ',
+  '챔피언 하향': '▼ ',
+  '유닛 하향': '▼ ',
+  '챔피언 조정': '◆ ',
+  '유닛 조정': '◆ ',
+};
+const SUMMARY_BAR_LABELS = {
+  '챔피언 상향': '▲ 상향',
+  '챔피언 하향': '▼ 하향',
+  '챔피언 조정': '◆ 조정',
+  '아이템 변경': '아이템',
+  '신규 스킨': '신규 스킨',
+  '유닛 상향': '▲ 상향',
+  '유닛 하향': '▼ 하향',
+  '유닛 조정': '◆ 조정',
+};
+const SHARED_GROUP_KEYS = {
+  '아이템 변경': 'item_skin',
+  '신규 스킨': 'item_skin',
+};
+
+const CHANGE_VALUE_RE = /(?<![`\w가-힣])([+-]?\d+(?:[.,/]\d+)*(?:%|초|레벨|골드|AD|AP)?)\s*→\s*([+-]?\d+(?:[.,/]\d+)*(?:%|초|레벨|골드|AD|AP)?)(?!`)/g;
+
+/** 본문의 `이전 → 이후` 수치를 백틱으로 강조한다 (이미 백틱 안이면 그대로 둔다). */
+function highlightChanges(text) {
+  if (!text || !text.includes('→')) return text;
+  return text
+    .split(/(`[^`]*`)/g)
+    .map((part, i) => (i % 2 === 1 ? part : part.replace(CHANGE_VALUE_RE, (_, a, b) => `\`${a} → ${b}\``)))
+    .join('');
+}
+
+function countSectionItems(sectionName, value) {
+  const lines = value.split('\n').map((l) => l.trim()).filter(Boolean);
+  if (sectionName === '신규 스킨') {
+    return lines.reduce((sum, line) => {
+      if (/^[•\-*]/.test(line)) return sum + 1;
+      return sum + line.split(/\s*·\s*/).filter(Boolean).length;
+    }, 0);
+  }
+  return lines.length;
+}
+
+function formatSectionHeading(sectionName, count) {
+  const prefix = SECTION_PREFIX[sectionName] || '';
+  return count > 0 ? `### ${prefix}${sectionName} (${count})` : `### ${prefix}${sectionName}`;
+}
 
 /** "리그 오브 레전드 26.23 패치 노트" → "26.23 패치" */
 function shortPatchTitle(title) {
@@ -136,8 +198,6 @@ function shortPatchTitle(title) {
 }
 
 const baseName = (name) => name.replace(/ \(계속\)$/, '');
-const pieceText = (field) =>
-  field.name.endsWith(' (계속)') ? field.value : `### ${field.name}\n${field.value}`;
 
 // AI 가 프롬프트 제목과 조금 다르게 써도 허용 목록의 표준 제목으로 맞춘다.
 const SECTION_ALIASES = [
@@ -158,22 +218,6 @@ function resolveSectionName(name, sections) {
   return null;
 }
 
-function fitPiece(piece, maxLen) {
-  if (pieceText(piece).length <= maxLen) return [piece];
-  const headingLen = piece.name.endsWith(' (계속)') ? 0 : `### ${piece.name}\n`.length;
-  const firstMax = Math.max(100, maxLen - headingLen);
-  const contName = `${baseName(piece.name)} (계속)`;
-  return splitChunks(piece.value, firstMax).map((value, idx) => ({
-    ...piece,
-    name: idx === 0 ? piece.name : contName,
-    value,
-  }));
-}
-
-function sectionGap(container) {
-  container.addSeparatorComponents(new SeparatorBuilder().setSpacing(SeparatorSpacingSize.Small).setDivider(false));
-}
-
 /**
  * @param {object} data       formatter 결과 { title, url, fields, color, footer }
  * @param {object} patchData  { title, url, image? }
@@ -183,16 +227,17 @@ function sectionGap(container) {
  * @param {string[]} [o.sections] 카드에 남길 섹션 이름. AI 가 다른 섹션을 덧붙여도 걸러낸다.
  */
 function patchPayloads(data, patchData, { summaryFailed = false, gameName, sections } = {}) {
-  const header = [gameName ? `-# ${gameName} 패치노트` : null, `## ${shortPatchTitle(data.title).slice(0, 256)}`]
+  const headerTitle = [gameName ? `-# ${gameName} 패치노트` : null, `## ${shortPatchTitle(data.title).slice(0, 256)}`]
     .filter(Boolean).join('\n');
   const tail = `-# ${data.footer?.text ? `${data.footer.text} · ` : ''}<t:${Math.floor(Date.now() / 1000)}:D>`;
-  const maxLeadLen = Math.max(100, Math.min(1024, CARD_TEXT_BUDGET - header.length - 1 - tail.length));
   const maxPieceLen = Math.max(200, CARD_TEXT_BUDGET - tail.length);
 
   let lead = '';
-  let pieces = [];
+  let summaryBar = '';
+  const renderPieces = [];
+
   if (summaryFailed) {
-    lead = `AI 요약을 만들지 못했어요. 아래 **${PATCH_LINK_LABEL}** 버튼에서 확인해주세요.`;
+    lead = `AI 요약을 만들지 못했어요. 오른쪽 **${PATCH_LINK_LABEL}** 버튼에서 확인해주세요.`;
   } else {
     const normalized = [];
     const dropped = new Set();
@@ -212,67 +257,162 @@ function patchPayloads(data, patchData, { summaryFailed = false, gameName, secti
       console.warn(`[patchLayout] 허용 목록에 없어 제외된 섹션: ${[...dropped].join(', ')}`);
     }
 
-    const summaryCont = [];
+    // 요약이 끝난 뒤의 본문 섹션 개수를 먼저 집계해 상단 규모 요약 바를 만든다
     let idx = 0;
-    while (idx < normalized.length && baseName(normalized[idx].name) === SUMMARY_SECTION) {
+    while (idx < normalized.length && baseName(normalized[idx].name) === SUMMARY_SECTION) idx++;
+    const bodyFields = normalized.slice(idx).filter((f) => baseName(f.name) !== SUMMARY_SECTION);
+
+    const sectionCounts = new Map();
+    for (const field of bodyFields) {
+      const secName = baseName(field.name);
+      sectionCounts.set(secName, (sectionCounts.get(secName) || 0) + countSectionItems(secName, field.value));
+    }
+    if (sectionCounts.size) {
+      summaryBar = `-# ${[...sectionCounts.entries()]
+        .map(([name, count]) => `${SUMMARY_BAR_LABELS[name] || name} ${count}`)
+        .join('  ·  ')}`;
+    }
+
+    const maxLeadLen = Math.max(
+      100,
+      Math.min(1024, CARD_TEXT_BUDGET - headerTitle.length - summaryBar.length - tail.length - 4)
+    );
+    for (let i = 0; i < idx; i++) {
       const limit = !lead ? maxLeadLen : maxPieceLen;
-      for (const chunk of splitChunks(normalized[idx].value, limit)) {
+      for (const chunk of splitChunks(normalized[i].value, limit)) {
         if (!lead) lead = chunk;
-        else summaryCont.push({ name: `${SUMMARY_SECTION} (계속)`, value: chunk, inline: false });
+        else {
+          renderPieces.push({
+            groupKey: SUMMARY_SECTION,
+            color: HEADER_COLOR,
+            text: chunk,
+            dividerBefore: false,
+          });
+        }
       }
-      idx++;
     }
 
-    pieces = [
-      ...summaryCont,
-      ...normalized
-        .slice(idx)
-        .filter((f) => baseName(f.name) !== SUMMARY_SECTION)
-        .flatMap((f) => fitPiece(f, maxPieceLen)),
-    ];
-  }
+    const renderedHeadings = new Set();
+    for (const field of bodyFields) {
+      const secName = baseName(field.name);
+      const isFirstHeading = !field.name.endsWith(' (계속)') && !renderedHeadings.has(secName);
+      if (isFirstHeading) renderedHeadings.add(secName);
 
-  const head = [header, lead].filter(Boolean).join('\n');
-
-  // 섹션을 카드(메시지) 단위로 나눈다 (첫 카드는 이미 head 가 있으므로 첫 조각도 한도를 넘기면 다음 카드로 넘긴다)
-  const cards = [[]];
-  let used = head.length + tail.length;
-  for (const piece of pieces) {
-    const size = pieceText(piece).length;
-    const hasContent = cards.length === 1 || cards.at(-1).length > 0;
-    if (hasContent && (used + size > CARD_TEXT_BUDGET || cards.at(-1).length >= CARD_MAX_PIECES)) {
-      cards.push([]);
-      used = tail.length;
+      const heading = isFirstHeading ? formatSectionHeading(secName, sectionCounts.get(secName) || 0) : null;
+      const highlighted = highlightChanges(field.value);
+      const valLimit = heading ? Math.max(100, maxPieceLen - heading.length - 1) : maxPieceLen;
+      const chunks = splitChunks(highlighted, valLimit);
+      chunks.forEach((chunk, ci) => {
+        const text = ci === 0 && heading ? `${heading}\n${chunk}` : chunk;
+        renderPieces.push({
+          groupKey: SHARED_GROUP_KEYS[secName] || secName,
+          color: SECTION_COLORS[secName] ?? data.color ?? HEADER_COLOR,
+          text,
+          dividerBefore: ci === 0 && Boolean(heading),
+        });
+      });
     }
-    cards.at(-1).push(piece);
-    used += size;
   }
 
-  return cards.map((group, i) => {
-    const container = new ContainerBuilder().setAccentColor(data.color);
-    if (i === 0) {
-      if (patchData.image) {
-        container.addMediaGalleryComponents(
-          new MediaGalleryBuilder().addItems(new MediaGalleryItemBuilder().setURL(patchData.image))
+  const linkButton = () =>
+    new ButtonBuilder().setStyle(ButtonStyle.Link).setLabel(PATCH_LINK_LABEL).setURL(patchData.url);
+
+  // 메시지 단위로 컨테이너를 패킹한다 (4000자·40컴포넌트 제한 준수)
+  const headerTextLen = headerTitle.length + lead.length + summaryBar.length;
+  const headerComps = 4 + (patchData.image ? 2 : 0) + (lead ? 1 : 0) + (summaryBar ? 1 : 0);
+
+  const messages = [{
+    containers: [{ kind: 'header' }],
+    textUsed: headerTextLen,
+    compUsed: headerComps,
+  }];
+
+  for (const piece of renderPieces) {
+    let current = messages.at(-1);
+    const last = current.containers.at(-1);
+    const canMerge = last?.kind === 'section' && last.groupKey === piece.groupKey;
+    const addComps = 2; // merge: separator + textDisplay / new: container + textDisplay
+    const addText = piece.text.length;
+
+    if (
+      current.containers.length > 0 &&
+      (current.textUsed + addText + tail.length > CARD_TEXT_BUDGET ||
+        current.compUsed + addComps + TAIL_COMPONENT_RESERVE > CARD_MAX_COMPONENTS)
+    ) {
+      current = { containers: [], textUsed: 0, compUsed: 0 };
+      messages.push(current);
+    }
+
+    const targetLast = current.containers.at(-1);
+    if (targetLast?.kind === 'section' && targetLast.groupKey === piece.groupKey && (canMerge || current.containers.length > 0)) {
+      targetLast.items.push(piece);
+    } else {
+      current.containers.push({
+        kind: 'section',
+        groupKey: piece.groupKey,
+        color: piece.color,
+        items: [piece],
+      });
+    }
+    current.textUsed += addText;
+    current.compUsed += addComps;
+  }
+
+  return messages.map((msg, msgIndex) => {
+    const isLastMessage = msgIndex === messages.length - 1;
+    const built = msg.containers.map((spec, cIndex) => {
+      const isLastContainer = isLastMessage && cIndex === msg.containers.length - 1;
+      let container;
+
+      if (spec.kind === 'header') {
+        container = new ContainerBuilder().setAccentColor(HEADER_COLOR);
+        if (patchData.image) {
+          container.addMediaGalleryComponents(
+            new MediaGalleryBuilder().addItems(new MediaGalleryItemBuilder().setURL(patchData.image))
+          );
+        }
+        const headerTexts = [new TextDisplayBuilder().setContent(headerTitle)];
+        if (lead) headerTexts.push(new TextDisplayBuilder().setContent(lead));
+        container.addSectionComponents(
+          new SectionBuilder()
+            .addTextDisplayComponents(...headerTexts)
+            .setButtonAccessory(linkButton())
         );
+        if (summaryBar) {
+          container.addTextDisplayComponents(new TextDisplayBuilder().setContent(summaryBar));
+        }
+      } else {
+        container = new ContainerBuilder().setAccentColor(spec.color);
+        spec.items.forEach((item, j) => {
+          if (j > 0) {
+            container.addSeparatorComponents(
+              new SeparatorBuilder().setSpacing(SeparatorSpacingSize.Small).setDivider(item.dividerBefore)
+            );
+          }
+          container.addTextDisplayComponents(new TextDisplayBuilder().setContent(item.text));
+        });
       }
-      container.addTextDisplayComponents(new TextDisplayBuilder().setContent(head));
-      if (group.length) container.addSeparatorComponents(new SeparatorBuilder().setSpacing(SeparatorSpacingSize.Large));
-    }
-    group.forEach((piece, j) => {
-      if (j) sectionGap(container);
-      container.addTextDisplayComponents(new TextDisplayBuilder().setContent(pieceText(piece)));
+
+      if (isLastContainer) {
+        container.addSeparatorComponents(
+          new SeparatorBuilder().setSpacing(SeparatorSpacingSize.Small).setDivider(true)
+        );
+        if (messages.length > 1) {
+          container.addSectionComponents(
+            new SectionBuilder()
+              .addTextDisplayComponents(new TextDisplayBuilder().setContent(tail))
+              .setButtonAccessory(linkButton())
+          );
+        } else {
+          container.addTextDisplayComponents(new TextDisplayBuilder().setContent(tail));
+        }
+      }
+
+      return container.toJSON();
     });
-    if (i === cards.length - 1) {
-      container
-        .addSeparatorComponents(new SeparatorBuilder().setSpacing(SeparatorSpacingSize.Large))
-        .addTextDisplayComponents(new TextDisplayBuilder().setContent(tail))
-        .addActionRowComponents(new ActionRowBuilder().addComponents(
-          new ButtonBuilder().setStyle(ButtonStyle.Link).setLabel(PATCH_LINK_LABEL).setURL(patchData.url)
-        ));
-    }
+
     return {
-      components: [container.toJSON()],
+      components: built,
       flags: MessageFlags.IsComponentsV2,
       allowedMentions: { parse: [] },
     };
@@ -367,6 +507,7 @@ module.exports = {
   buildSummaryPrompt,
   sectionFields,
   patchPayloads,
+  highlightChanges,
   withoutMediaGallery,
   sendPatchPayload,
   shortPatchTitle,

@@ -489,7 +489,7 @@ test('scheduler는 AI 실패 시 카드 한 장에 실패 안내와 원문 버�
   harness.scheduler.stopUnifiedPatchScheduler();
 });
 
-test('scheduler는 긴 섹션을 카드 여러 장으로 이어 보내고, 제목은 첫 장·버튼은 마지막 장에만 둔다', async () => {
+test('scheduler는 긴 섹션을 카드 여러 장으로 이어 보내고, 제목은 첫 장·원문 버튼은 첫 장과 마지막 장에 둔다', async () => {
   const fields = [
     { name: '챔피언 상향', value: '• **항목 0** — 증가' },
     ...Array.from({ length: 25 }, (_, index) => ({ name: '챔피언 상향 (계속)', value: `• **항목 ${index + 1}** — 증가` })),
@@ -513,8 +513,8 @@ test('scheduler는 긴 섹션을 카드 여러 장으로 이어 보내고, 제�
   assert.match(all[0], /## 25\.18 패치/);
   for (const body of all.slice(1)) assert.doesNotMatch(body, /## 25\.18 패치/);
   for (let i = 0; i <= 25; i++) assert.match(all.join('\n'), new RegExp(`항목 ${i}\\*\\*`));
-  assert.equal((all.join('\n').match(/### 챔피언 상향/g) || []).length, 1, '(계속) 조각은 제목 없이 이어 붙인다');
-  harness.sent.slice(0, -1).forEach((p) => assert.equal(buttons(p).length, 0));
+  assert.equal((all.join('\n').match(/### ▲ 챔피언 상향/g) || []).length, 1, '(계속) 조각은 제목 없이 이어 붙인다');
+  assert.deepEqual(buttons(harness.sent[0]).map((b) => b.url), [harness.patchData.url]);
   assert.deepEqual(buttons(harness.sent.at(-1)).map((b) => b.url), [harness.patchData.url]);
 
   harness.scheduler.stopUnifiedPatchScheduler();

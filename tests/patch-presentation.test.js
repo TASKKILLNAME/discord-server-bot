@@ -29,7 +29,7 @@ test('긴 요약은 V2 한도(텍스트 4000자·컴포넌트 40개)를 지키�
   }
   const body = payloads.map((p) => texts(p).join('\n')).join('\n');
   for (let i = 0; i < 30; i++) assert.ok(body.includes(`${i}${'가'.repeat(900)}`), `조각 ${i}`);
-  assert.match(body, /### 신규 스킨\n마지막 스킨/);
+  assert.match(body, /### 신규 스킨 \(1\)\n마지막 스킨/);
   assert.deepEqual(buttons(payloads.at(-1)).map((b) => [b.label, b.url]), [['원문 보기', patch.url]]);
 });
 
@@ -37,8 +37,8 @@ test('롤 카드는 챔피언·아이템·스킨만 싣고, AI 가 덧붙인 시
   const summary = '## 패치 요약\n요약\n## 챔피언 상향\n• **아리** — Q 피해 증가\n## 시스템 변경\n• **겨울 맵** — 다시 적용\n## 버그 수정\n• **스웨인** — 수정\n## 신규 스킨\n귀염둥이 카페 니코';
   const [card] = patchPayloads(ai.formatForDiscord(summary, patch), patch, { sections: SECTIONS.lol, gameName: 'League of Legends' });
   const body = texts(card).join('\n');
-  assert.match(body, /### 챔피언 상향/);
-  assert.match(body, /### 신규 스킨/);
+  assert.match(body, /### ▲ 챔피언 상향 \(1\)/);
+  assert.match(body, /### 신규 스킨 \(1\)/);
   assert.doesNotMatch(body, /### 시스템 변경|겨울 맵|### 버그 수정|스웨인/);
   assert.match(body, /시스템·모드·버그 수정은 원문에서/);
 });
@@ -124,8 +124,8 @@ test('헤더 없는 4000자 초과 AI 응답과 긴 head + 첫 섹션 조각도 
   for (const p of splitFirst) {
     assert.ok(textLength(p) <= 4000, `분리 케이스 텍스트 ${textLength(p)}`);
   }
-  assert.doesNotMatch(texts(splitFirst[0]).join('\n'), /### 챔피언 상향/);
-  assert.match(texts(splitFirst[1]).join('\n'), /### 챔피언 상향/);
+  assert.doesNotMatch(texts(splitFirst[0]).join('\n'), /### ▲ 챔피언 상향/);
+  assert.match(texts(splitFirst[1]).join('\n'), /### ▲ 챔피언 상향/);
 });
 
 test('AI 가 유사 섹션 제목을 쓰면 표준 제목으로 정규화해 보존하고, 허용 목록 외 섹션은 경고 로그 후 제외한다', (t) => {
@@ -150,9 +150,9 @@ test('AI 가 유사 섹션 제목을 쓰면 표준 제목으로 정규화해 보
   });
   const body = texts(card).join('\n');
   assert.match(body, /핵심 요약입니다\./);
-  assert.match(body, /### 챔피언 상향\n• \*\*아리\*\*/);
-  assert.match(body, /### 아이템 변경\n• \*\*무한의 대검\*\*/);
-  assert.match(body, /### 신규 스킨\n겨울의 축복 아리/);
+  assert.match(body, /### ▲ 챔피언 상향 \(1\)\n• \*\*아리\*\*/);
+  assert.match(body, /### 아이템 변경 \(1\)\n• \*\*무한의 대검\*\*/);
+  assert.match(body, /### 신규 스킨 \(1\)\n겨울의 축복 아리/);
   assert.doesNotMatch(body, /아레나 전용 변경|증강/);
   assert.ok(warns.some((w) => w.includes('아레나 전용 변경')), '탈락 섹션은 경고 로그를 남긴다');
 });

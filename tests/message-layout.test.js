@@ -6,8 +6,8 @@ const test = require('node:test');
 const { MessageFlags, ButtonStyle, PermissionFlagsBits } = require('discord.js');
 
 const { lckMessage } = require('../src/services/chzzkService');
-const { patchPayloads, patchLinkOf, SECTIONS } = require('../src/services/patchLayout');
-const { nodes, texts } = require('./helpers/v2');
+const { patchPayloads, patchLinkOf, highlightChanges, SECTIONS } = require('../src/services/patchLayout');
+const { nodes, texts, buttons } = require('./helpers/v2');
 const { loadWithMocks } = require('./helpers/load-with-mocks');
 const { formatForDiscord } = require('../src/services/aiSummarizer');
 const { isGameEnabled } = require('../src/services/unifiedPatchScheduler');
@@ -18,21 +18,10 @@ const notice = require('../src/commands/notice');
 const json = (payload) => payload.components.map((c) => (c.toJSON ? c.toJSON() : c));
 const textOf = (payload) => JSON.stringify(json(payload));
 
-function buttons(payload) {
-  const out = [];
-  const walk = (node) => {
-    if (!node || typeof node !== 'object') return;
-    if (node.type === 2) out.push(node);
-    for (const v of Object.values(node)) if (Array.isArray(v)) v.forEach(walk);
-  };
-  json(payload).forEach(walk);
-  return out;
-}
-
 // 그림 이모지(🏆📢👋 등)만 잡는다. 화살표·가운뎃점 같은 문장 부호는 허용.
 const PICTOGRAPH = /\p{Extended_Pictographic}/u;
 
-test('LCK 카드는 본문 링크 없는 V2 카드 한 장 + 링크 버튼이고, 썸네일 {type} 을 실제 크기로 바꾼다', () => {
+test('LCK 카드는 본문 링크 없는 브로드캐스트 V2 단일 카드 + 인라인 링크 버튼이고, 썸네일 {type} 을 실제 크기로 바꾼다', () => {
   const match = lckMessage({ liveTitle: 'LCK 1주차', concurrentUserCount: 1234, liveImageUrl: 'https://img/y_{type}.jpg' }, ['T1', 'Gen.G'], 'lck');
   assert.equal(match.flags & MessageFlags.IsComponentsV2, MessageFlags.IsComponentsV2);
   assert.equal(match.content, undefined, 'content 에 URL 이 있으면 디스코드가 미리보기 카드를 하나 더 붙인다');
@@ -42,13 +31,14 @@ test('LCK 카드는 본문 링크 없는 V2 카드 한 장 + 링크 버튼이고
   assert.equal(btn.style, ButtonStyle.Link);
   assert.equal(btn.url, 'https://chzzk.naver.com/live/lck');
   assert.equal(btn.emoji, undefined);
-  assert.match(textOf(match), /## T1  vs  Gen\.G/);
-  assert.match(textOf(match), /1,234명 시청 중/);
+  assert.match(textOf(match), /● LIVE/);
+  assert.match(textOf(match), /# T1  vs  Gen\.G/);
+  assert.match(textOf(match), /\*\*1,234명\*\* 시청 중/);
   assert.doesNotMatch(textOf(match), PICTOGRAPH);
 });
 
-test('패치 카드(B-1): 배너 → 머리말·제목·요약 → 섹션 → 꼬리말·원문 버튼, 링크 메시지는 따로 없다', () => {
-  const summary = '## 패치 요약\n겨울 맵이 돌아옵니다.\n## 챔피언 상향\n• **이즈리얼** — W·R 피해 증가\n## 신규 스킨\n귀염둥이 카페 니코 · 귀염둥이 카페 조이';
+test('패치 카드(컬러 블록형): 헤더(배너·제목·요약·원문 버튼·규모 바) → 섹션별 컬러 컨테이너 → 꼬리말, 없는 섹션은 생략', () => {
+  const summary = '## 패치 요약\n겨울 맵이 돌아옵니다.\n## 챔피언 상향\n• **이즈리얼** — W·R 피해 증가\n• **아지르** — 사거리 525 → 550\n## 신규 스킨\n귀염둥이 카페 니코 · 귀염둥이 카페 조이';
   const patch = { title: '리그 오브 레전드 26.23 패치 노트', url: 'https://example.com/p', image: 'https://img.example/banner.jpg' };
   const payloads = patchPayloads(formatForDiscord(summary, patch), patch, { gameName: 'League of Legends', sections: SECTIONS.lol });
   assert.equal(payloads.length, 1, '원문 링크 메시지를 따로 보내지 않는다');
@@ -56,16 +46,27 @@ test('패치 카드(B-1): 배너 → 머리말·제목·요약 → 섹션 → �
   assert.equal(card.flags & MessageFlags.IsComponentsV2, MessageFlags.IsComponentsV2);
   assert.deepEqual(card.allowedMentions, { parse: [] });
 
+  // 헤더(골드) · 챔피언 상향(초록) · 신규 스킨(블루) 3개 컨테이너 — 하향·조정·아이템 컨테이너는 생략
+  assert.equal(card.components.length, 3);
+  assert.deepEqual(card.components.map((c) => c.accent_color), [0xc89b3c, 0x2ecc71, 0x5865f2]);
+
   const parts = nodes(card);
-  assert.equal(parts[0].type, 17, '컨테이너');
+  assert.equal(parts[0].type, 17, '헤더 컨테이너');
   assert.equal(parts[1].type, 12, '맨 위 배너');
   assert.equal(parts[1].items[0].media.url, patch.image);
-  const [head, ...rest] = texts(card);
-  assert.equal(head, '-# League of Legends 패치노트\n## 26.23 패치\n겨울 맵이 돌아옵니다.');
-  assert.deepEqual(rest.slice(0, 2), ['### 챔피언 상향\n• **이즈리얼** — W·R 피해 증가', '### 신규 스킨\n귀염둥이 카페 니코 · 귀염둥이 카페 조이']);
-  assert.match(rest.at(-1), /^-# 시스템·모드·버그 수정은 원문에서 · <t:\d+:D>$/);
+
+  const allTexts = texts(card);
+  assert.equal(allTexts[0], '-# League of Legends 패치노트\n## 26.23 패치');
+  assert.equal(allTexts[1], '겨울 맵이 돌아옵니다.');
+  assert.equal(allTexts[2], '-# ▲ 상향 2  ·  신규 스킨 2');
+  assert.equal(allTexts[3], '### ▲ 챔피언 상향 (2)\n• **이즈리얼** — W·R 피해 증가\n• **아지르** — 사거리 `525 → 550`');
+  assert.equal(allTexts[4], '### 신규 스킨 (2)\n귀염둥이 카페 니코 · 귀염둥이 카페 조이');
+  assert.match(allTexts.at(-1), /^-# 시스템·모드·버그 수정은 원문에서 · <t:\d+:D>$/);
   assert.deepEqual(buttons(card).map((b) => [b.label, b.style, b.url]), [['원문 보기', ButtonStyle.Link, patch.url]]);
   assert.doesNotMatch(JSON.stringify(card), PICTOGRAPH);
+
+  // 이미 백틱 안에 있는 수치는 중복 감싸지 않는다
+  assert.equal(highlightChanges('사거리 `525 → 550`, 계수 40% → 35%'), '사거리 `525 → 550`, 계수 `40% → 35%`');
 });
 
 test('패치 카드는 배너가 없으면 이미지 없이 그린다', () => {
@@ -363,7 +364,8 @@ test('AI 가 섹션 제목에 이모지를 붙여도 패치 카드에는 그림 
   const summary = '## 📋 패치 요약\n한 줄 요약\n## 🔺 챔피언 상향\n• **아리** — Q 피해 증가\n## 🎨 신규 스킨\n겨울의 축복 아리';
   const patch = { title: '패치 26.24 노트', url: 'https://example.com/p' };
   const [card] = patchPayloads(formatForDiscord(summary, patch), patch, { gameName: 'League of Legends', sections: SECTIONS.lol });
-  assert.deepEqual(texts(card).slice(1, 3).map((t) => t.split('\n')[0]), ['### 챔피언 상향', '### 신규 스킨']);
+  const headings = texts(card).filter((t) => t.startsWith('### ')).map((t) => t.split('\n')[0]);
+  assert.deepEqual(headings, ['### ▲ 챔피언 상향 (1)', '### 신규 스킨 (1)']);
   assert.doesNotMatch(JSON.stringify(card), PICTOGRAPH);
 });
 

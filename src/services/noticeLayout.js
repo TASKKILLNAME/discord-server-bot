@@ -18,17 +18,19 @@ const { unixSeconds } = require('../utils/cardLayout');
 const NOTICE_TITLE_MAX = 100;
 const NOTICE_BODY_MAX = 3500;
 const NOTICE_COLOR = 0x5865f2;
+const NOTICE_EVERYONE_COLOR = 0xc89b3c;
 
-function noticeContainer({ title, body, imageUrl, authorName, createdAt }) {
+function noticeContainer({ title, body, imageUrl, authorName, createdAt, mentionEveryone = false }) {
   const cleanTitle = String(title ?? '').trim();
   const cleanBody = String(body ?? '').trim();
   if (!cleanTitle || !cleanBody) {
     throw new Error('공지 제목과 내용은 비워둘 수 없습니다.');
   }
+  const eyebrow = mentionEveryone ? 'NOTICE  ·  전체 공지' : 'NOTICE  ·  서버 공지';
   const container = new ContainerBuilder()
-    .setAccentColor(NOTICE_COLOR)
-    .addTextDisplayComponents(new TextDisplayBuilder().setContent(`## ${cleanTitle}`))
-    .addSeparatorComponents(new SeparatorBuilder().setSpacing(SeparatorSpacingSize.Small))
+    .setAccentColor(mentionEveryone ? NOTICE_EVERYONE_COLOR : NOTICE_COLOR)
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(`-# ${eyebrow}\n## ${cleanTitle}`))
+    .addSeparatorComponents(new SeparatorBuilder().setSpacing(SeparatorSpacingSize.Large).setDivider(true))
     .addTextDisplayComponents(new TextDisplayBuilder().setContent(cleanBody));
   if (imageUrl) {
     container.addMediaGalleryComponents(
@@ -36,9 +38,9 @@ function noticeContainer({ title, body, imageUrl, authorName, createdAt }) {
     );
   }
   container
-    .addSeparatorComponents(new SeparatorBuilder().setSpacing(SeparatorSpacingSize.Small).setDivider(false))
+    .addSeparatorComponents(new SeparatorBuilder().setSpacing(SeparatorSpacingSize.Small).setDivider(true))
     .addTextDisplayComponents(
-      new TextDisplayBuilder().setContent(`-# ${authorName} · <t:${unixSeconds(createdAt)}:f>`)
+      new TextDisplayBuilder().setContent(`-# ${authorName}  ·  <t:${unixSeconds(createdAt)}:f>`)
     );
   return container;
 }

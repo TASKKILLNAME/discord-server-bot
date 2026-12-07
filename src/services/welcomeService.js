@@ -4,8 +4,11 @@ const {
   SectionBuilder,
   TextDisplayBuilder,
   ThumbnailBuilder,
+  SeparatorBuilder,
+  SeparatorSpacingSize,
   MessageFlags,
 } = require('discord.js');
+const { unixSeconds } = require('../utils/cardLayout');
 
 // ============================================
 // 📁 DB 설정 관리 (welcomeSettings)
@@ -56,8 +59,10 @@ const DEFAULT_WELCOME =
 function welcomeMessage(member, settings) {
   const body = parseTemplate(settings?.message || DEFAULT_WELCOME, member);
   const name = member.displayName || member.user.username;
+  const serverLabel = String(member.guild.name || '').toUpperCase();
   const section = new SectionBuilder()
     .addTextDisplayComponents(
+      new TextDisplayBuilder().setContent(`-# WELCOME TO ${serverLabel}`),
       new TextDisplayBuilder().setContent(`## ${name}님, 어서 와요`),
       new TextDisplayBuilder().setContent(body)
     )
@@ -65,10 +70,13 @@ function welcomeMessage(member, settings) {
       new ThumbnailBuilder().setURL(member.user.displayAvatarURL({ size: 256 }))
     );
   const container = new ContainerBuilder()
-    .setAccentColor(0x57f287)
+    .setAccentColor(0x2ecc71)
     .addSectionComponents(section)
+    .addSeparatorComponents(new SeparatorBuilder().setSpacing(SeparatorSpacingSize.Small).setDivider(true))
     .addTextDisplayComponents(
-      new TextDisplayBuilder().setContent(`-# ${member.guild.memberCount}번째 멤버 · ${member.guild.name}`)
+      new TextDisplayBuilder().setContent(
+        `-# ${member.guild.memberCount}번째 멤버  ·  입장 <t:${unixSeconds(new Date())}:t>  ·  \`/도움말\`로 명령어 확인`
+      )
     );
   return {
     components: [container],

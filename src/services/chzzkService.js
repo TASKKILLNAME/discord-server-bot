@@ -2,7 +2,7 @@ const axios = require('axios');
 const cron = require('node-cron');
 const fs = require('fs');
 const path = require('path');
-const { linkCard, chzzkImage } = require('../utils/cardLayout');
+const { linkCard, chzzkImage, unixSeconds } = require('../utils/cardLayout');
 
 const LCK_CHANNELS_FILE = path.join(__dirname, '../../data/lckChannels.json');
 const LAST_MATCH_FILE = path.join(__dirname, '../../data/lastLckMatch.json');
@@ -193,17 +193,18 @@ function lckMessage(liveData, teams, chzzkChannelId) {
   const liveUrl = `https://chzzk.naver.com/live/${chzzkChannelId}`;
   const matchup = teams && teams.length === 2;
   return linkCard({
-    accent: 0x003087, // LCK 블루
-    eyebrow: 'LCK · 경기 시작',
+    accent: 0x00ffa3, // 치지직 네온 민트
+    eyebrow: '● LIVE  ·  CHZZK  ·  LCK 경기 시작',
     heading: matchup
-      ? `## ${teams[0]}  vs  ${teams[1]}`
-      : `### ${liveData.liveTitle || 'LCK 경기'}`,
+      ? `# ${teams[0]}  vs  ${teams[1]}`
+      : `## ${liveData.liveTitle || 'LCK 경기'}`,
     subheading: matchup && liveData.liveTitle ? liveData.liveTitle : null,
     image: chzzkImage(liveData.liveImageUrl),
     meta: [
-      `${(liveData.concurrentUserCount || 0).toLocaleString('ko-KR')}명 시청 중`,
+      `**${(liveData.concurrentUserCount || 0).toLocaleString('ko-KR')}명** 시청 중`,
       liveData.channelName || 'LCK',
     ],
+    submeta: `<t:${unixSeconds(new Date())}:t> 방송 감지`,
     button: { label: '치지직에서 보기', url: liveUrl },
   });
 }
