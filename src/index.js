@@ -90,7 +90,7 @@ const {
 } = require('./services/projectMoonService');
 const { startEventScheduler, stopEventScheduler } = require('./services/eventService');
 const { startDashboard } = require('../dashboard/server');
-const { handleMemberJoin, handleGameSelect } = require('./services/welcomeService');
+const { handleMemberJoin, handleRetiredGameSelect } = require('./services/welcomeService');
 const { addXp, createLevelUpEmbed } = require('./services/levelService');
 const { startLolTracker, stopLolTracker } = require('./services/lolTrackerService');
 const { initDb, pool } = require('./db');
@@ -354,7 +354,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
     }
   }
 
-  // 셀렉트 메뉴 처리 (서버 구성 템플릿 선택 + 게임 역할 선택)
+  // 셀렉트 메뉴 처리 (서버 구성 템플릿 선택 + 폐지된 게임 선택 안내)
   if (interaction.isStringSelectMenu()) {
     if (interaction.customId === 'template_select') {
       const setupCommand = client.commands.get('서버구성');
@@ -367,10 +367,10 @@ client.on(Events.InteractionCreate, async (interaction) => {
       }
     }
 
-    // 🎮 게임 역할 선택 처리
+    // 🎮 예전 환영 메시지의 게임 선택 메뉴 (폐지됨 — 안내만)
     if (interaction.customId === 'game_select') {
       try {
-        await handleGameSelect(interaction);
+        await handleRetiredGameSelect(interaction);
       } catch (error) {
         console.error('게임 선택 오류:', error);
       }

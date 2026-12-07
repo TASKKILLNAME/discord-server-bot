@@ -6,3 +6,4 @@ data/tts/
 logs/
 .local-runtime/
 CLAUDE_TASK.md
+scripts/*.local.json
