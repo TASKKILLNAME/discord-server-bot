@@ -1,4 +1,5 @@
-const { ChannelType, PermissionFlagsBits, AuditLogEvent } = require('discord.js');
+const { ChannelType, PermissionFlagsBits, AuditLogEvent, PermissionsBitField, OverwriteType } = require('discord.js');
+const { LEADER_ROLE_NAME } = require('../constants/serverLayout');
 
 // 활성 임시 채널 관리 (메모리)
 const activeTempChannels = new Map();
@@ -7,16 +8,7 @@ const activeTempChannels = new Map();
 // 트리거 채널 이름 (이 이름의 음성채널에 입장하면 방 생성)
 const TRIGGER_NAME = '➕ 방 만들기';
 
-// 카테고리명 → 방장 역할명 매핑
-const CATEGORY_LEADER_MAP = {
-  'LOL':       'LOL 방장',
-  '발로란트':  '발로란트 방장',
-  'APEX':      'apex 방장',
-  'PUBG':      'pubg 방장',
-  'RAINBOW6':  'rainbow6 방장',
-  'TARKOV':    'tarkov 방장',
-  '림버스':    '림버스 방장',
-};
+// 방장 역할은 "➕ 방 만들기"가 있는 단톡방(게임 파티)에서만 의미가 있다 — 트리거는 거기에만 둔다.
 
 // 운영진 판별 기준 권한
 // 음성 권한(Mute/Deafen/Move)은 방장 역할도 가질 수 있으므로 제외 —
@@ -175,57 +167,47 @@ async function createTempChannel(voiceState) {
   }
 
   try {
-    // 카테고리 기반 이름
-    const categoryName = channel.parent?.name || '';
-    const gameName = categoryName.replace(/[🎮🔫\s]/g, '').trim();
-    const channelName = gameName
-      ? `🔊 ${member.displayName}의 ${gameName}`
-      : `🔊 ${member.displayName}님의 방`;
+    const channelName = `🔊 ${member.displayName}님의 방`;
 
-    // 해당 카테고리의 방장 역할 찾기
-    const leaderOverwrites = [];
-    const categoryKey = Object.keys(CATEGORY_LEADER_MAP).find(
-      key => categoryName.toUpperCase().includes(key.toUpperCase())
-    );
-    if (categoryKey) {
-      const leaderRoleName = CATEGORY_LEADER_MAP[categoryKey];
-      const leaderRole = guild.roles.cache.find(r => r.name === leaderRoleName);
-      if (leaderRole) {
-        leaderOverwrites.push({
-          id: leaderRole.id,
-          allow: [
-            PermissionFlagsBits.MoveMembers,     // 멤버 이동
-            PermissionFlagsBits.MuteMembers,     // 음소거
-            PermissionFlagsBits.DeafenMembers,   // 귀막기
-            PermissionFlagsBits.Connect,
-            PermissionFlagsBits.Speak,
-          ],
-        });
-      }
+    // 방장 역할 권한 (관리자보다 낮음 — ManageChannels 없음)
+    // ViewChannel은 주지 않는다: 단톡방에 초대받지 않은 방장에게 방이 보이면 안 된다.
+    const extraOverwrites = [];
+    const leaderRole = guild.roles.cache.find(r => r.name === LEADER_ROLE_NAME);
+    if (leaderRole) {
+      extraOverwrites.push({
+        id: leaderRole.id,
+        allow: [
+          PermissionFlagsBits.MoveMembers,     // 멤버 이동
+          PermissionFlagsBits.MuteMembers,     // 음소거
+          PermissionFlagsBits.DeafenMembers,   // 귀막기
+          PermissionFlagsBits.Connect,
+          PermissionFlagsBits.Speak,
+        ],
+      });
     }
+    // 방 만든 사람 권한
+    extraOverwrites.push({
+      id: member.id,
+      type: OverwriteType.Member,
+      allow: [
+        PermissionFlagsBits.ManageChannels,  // 이름/제한 변경
+        PermissionFlagsBits.MoveMembers,     // 멤버 이동
+        PermissionFlagsBits.MuteMembers,     // 음소거
+        PermissionFlagsBits.DeafenMembers,   // 귀막기
+        PermissionFlagsBits.Connect,
+        PermissionFlagsBits.Speak,
+      ],
+    });
 
     // 임시 채널 생성 (트리거 채널과 같은 카테고리)
+    // 카테고리 권한을 반드시 이어받아야 한다 — 생성 시 overwrite를 직접 넘기면
+    // 디스코드는 카테고리와 동기화하지 않으므로, 무리 전용 카테고리 안의 방이 서버 전체에 노출된다.
     const tempChannel = await guild.channels.create({
       name: channelName,
       type: ChannelType.GuildVoice,
       parent: channel.parentId,
       bitrate: 64000,
-      permissionOverwrites: [
-        // 방 만든 사람 권한
-        {
-          id: member.id,
-          allow: [
-            PermissionFlagsBits.ManageChannels,  // 이름/제한 변경
-            PermissionFlagsBits.MoveMembers,     // 멤버 이동
-            PermissionFlagsBits.MuteMembers,     // 음소거
-            PermissionFlagsBits.DeafenMembers,   // 귀막기
-            PermissionFlagsBits.Connect,
-            PermissionFlagsBits.Speak,
-          ],
-        },
-        // 게임 방장 역할 권한 (관리자보다 낮음 — ManageChannels 없음)
-        ...leaderOverwrites,
-      ],
+      permissionOverwrites: mergeOverwrites(channel.parent, extraOverwrites),
       reason: `임시 음성채널 (${member.user.tag})`,
     });
 
@@ -243,6 +225,34 @@ async function createTempChannel(voiceState) {
   } catch (err) {
     console.error('임시 방 생성 실패:', err.message);
   }
+}
+
+/**
+ * 카테고리 권한 overwrite 위에 추가 권한을 얹는다.
+ * 같은 대상이 양쪽에 있으면 allow는 합치고, 새로 허용한 권한은 deny에서 뺀다.
+ * extra 항목: { id, allow: bigint[], type? } — type 생략 시 역할로 본다 (방 주인은 Member로 넘긴다).
+ */
+function mergeOverwrites(parent, extra) {
+  const merged = new Map();
+  for (const ow of parent?.permissionOverwrites?.cache?.values() ?? []) {
+    merged.set(ow.id, {
+      id: ow.id,
+      type: ow.type,
+      allow: new PermissionsBitField(ow.allow).bitfield,
+      deny: new PermissionsBitField(ow.deny).bitfield,
+    });
+  }
+  for (const ow of extra) {
+    const allow = new PermissionsBitField(ow.allow).bitfield;
+    const prev = merged.get(ow.id);
+    merged.set(ow.id, {
+      id: ow.id,
+      type: prev?.type ?? ow.type ?? OverwriteType.Role,
+      allow: (prev?.allow ?? 0n) | allow,
+      deny: (prev?.deny ?? 0n) & ~allow,
+    });
+  }
+  return [...merged.values()];
 }
 
 /**
@@ -317,5 +327,6 @@ module.exports = {
   isTempChannel,
   findExistingRoom,
   cleanupTempChannels,
+  mergeOverwrites,
   TRIGGER_NAME,
 };

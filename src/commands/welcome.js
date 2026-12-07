@@ -8,14 +8,12 @@ const {
   getGuildSettings,
   updateGuildSettings,
   createWelcomeEmbed,
-  createGameSelectMenu,
-  GAME_ROLES,
 } = require('../services/welcomeService');
 
 module.exports = {
   data: new SlashCommandBuilder()
     .setName('환영')
-    .setDescription('환영 메시지 및 게임 역할 설정을 관리합니다')
+    .setDescription('환영 메시지 설정을 관리합니다')
     .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
     .addSubcommand((sub) =>
       sub
@@ -35,7 +33,7 @@ module.exports = {
         )
     )
     .addSubcommand((sub) =>
-      sub.setName('테스트').setDescription('환영 메시지와 게임 선택 메뉴를 테스트합니다')
+      sub.setName('테스트').setDescription('환영 메시지를 테스트합니다')
     )
     .addSubcommand((sub) =>
       sub.setName('상태').setDescription('현재 환영 메시지 설정을 확인합니다')
@@ -76,11 +74,6 @@ module.exports = {
           name: '💬 메시지',
           value: message || '기본 메시지',
           inline: false,
-        },
-        {
-          name: '🎮 게임 역할 (선택 메뉴)',
-          value: GAME_ROLES.map((g) => g.label).join('\n'),
-          inline: false,
         }
       )
       .setColor(0x57f287)
@@ -110,13 +103,11 @@ module.exports = {
       });
     }
 
-    const embed    = createWelcomeEmbed(interaction.member, settings);
-    const gameMenu = createGameSelectMenu();
+    const embed = createWelcomeEmbed(interaction.member, settings);
 
     await channel.send({
       content: '🧪 **[테스트]** 환영 메시지 미리보기:',
       embeds: [embed],
-      components: [gameMenu],
     });
 
     await interaction.reply({
@@ -147,15 +138,7 @@ module.exports = {
       .addFields(
         { name: '📍 상태',   value: settings.enabled ? '✅ 활성화' : '❌ 비활성화', inline: true },
         { name: '📢 채널',   value: channel ? `${channel}` : '❌ 미설정', inline: true },
-        { name: '💬 메시지', value: settings.message || '기본 메시지', inline: false },
-        {
-          name: '🎮 게임 역할',
-          value: GAME_ROLES.map((g) => {
-            const role = interaction.guild.roles.cache.get(g.id);
-            return role ? `${g.label} → ${role}` : `${g.label} → ❌ 역할 없음`;
-          }).join('\n'),
-          inline: false,
-        }
+        { name: '💬 메시지', value: settings.message || '기본 메시지', inline: false }
       )
       .setColor(0x5865f2)
       .setTimestamp();

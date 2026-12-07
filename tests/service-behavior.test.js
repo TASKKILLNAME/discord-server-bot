@@ -124,36 +124,20 @@ test('환영 embed는 사용자·서버 template 변수를 치환한다', () => 
   assert.equal(embed.fields[1].value, '42명');
 });
 
-test('게임 선택은 선택 role을 추가하고 기존 미선택 role을 제거한다', async () => {
-  const { GAME_ROLES, handleGameSelect } = loadWithMocks(servicePath('welcomeService.js'), {
+test('예전 환영 메시지의 게임 선택 메뉴는 역할을 건드리지 않고 폐지 안내만 한다', async () => {
+  const { handleRetiredGameSelect } = loadWithMocks(servicePath('welcomeService.js'), {
     '../db': { pool: { query: async () => ({ rows: [] }) } },
   });
-  const selected = GAME_ROLES[0];
-  const old = GAME_ROLES[1];
-  const availableRoles = new Map(GAME_ROLES.map((game) => [game.id, { id: game.id }]));
-  const existing = new Set([old.id]);
-  const added = [];
-  const removed = [];
   let reply;
   const interaction = {
-    values: [selected.id],
-    deferred: false,
-    guild: { roles: { cache: availableRoles } },
-    member: {
-      roles: {
-        cache: { has: (id) => existing.has(id) },
-        async add(role) { added.push(role.id); },
-        async remove(role) { removed.push(role.id); },
-      },
-    },
-    async deferReply() { this.deferred = true; },
-    async editReply(value) { reply = value; },
+    values: ['1462734611527499838'],
+    member: { roles: { async add() { throw new Error('역할 변경 금지'); }, async remove() { throw new Error('역할 변경 금지'); } } },
+    async reply(value) { reply = value; },
   };
 
-  await handleGameSelect(interaction);
-  assert.deepEqual(added, [selected.id]);
-  assert.deepEqual(removed, [old.id]);
-  assert.match(reply.embeds[0].toJSON().description, /League of Legends/);
+  await handleRetiredGameSelect(interaction);
+  assert.equal(reply.ephemeral, true);
+  assert.match(reply.content, /더 이상 쓰지 않아요/);
 });
 
 test('투표는 등록, 변경, 같은 항목 재클릭 취소를 처리한다', async () => {
