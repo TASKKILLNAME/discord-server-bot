@@ -26,7 +26,7 @@ module.exports = {
             .setName('알림채널')
             .setDescription('LCK 경기 시작 알림을 받을 Discord 채널')
             .setRequired(true)
-            .addChannelTypes(ChannelType.GuildText)
+            .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)
         )
         .addStringOption((opt) =>
           opt
