@@ -69,6 +69,7 @@ const PUBLIC_GAME = {
   name: '게임방',
   channels: [
     { name: '게임-채팅', type: ChannelType.GuildText },
+    { name: '게임-정보', type: ChannelType.GuildText, topic: '할 게임 추천·스샷 · 추리게임 등 인게임 스샷 공유' },
     { name: '게임 음성', type: ChannelType.GuildVoice },
     { name: TRIGGER_NAME, type: ChannelType.GuildVoice },
   ],
