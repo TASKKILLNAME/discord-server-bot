@@ -20,11 +20,16 @@ const NOTICE_BODY_MAX = 3500;
 const NOTICE_COLOR = 0x5865f2;
 
 function noticeContainer({ title, body, imageUrl, authorName, createdAt }) {
+  const cleanTitle = String(title ?? '').trim();
+  const cleanBody = String(body ?? '').trim();
+  if (!cleanTitle || !cleanBody) {
+    throw new Error('공지 제목과 내용은 비워둘 수 없습니다.');
+  }
   const container = new ContainerBuilder()
     .setAccentColor(NOTICE_COLOR)
-    .addTextDisplayComponents(new TextDisplayBuilder().setContent(`## ${title}`))
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(`## ${cleanTitle}`))
     .addSeparatorComponents(new SeparatorBuilder().setSpacing(SeparatorSpacingSize.Small))
-    .addTextDisplayComponents(new TextDisplayBuilder().setContent(body));
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(cleanBody));
   if (imageUrl) {
     container.addMediaGalleryComponents(
       new MediaGalleryBuilder().addItems(new MediaGalleryItemBuilder().setURL(imageUrl))

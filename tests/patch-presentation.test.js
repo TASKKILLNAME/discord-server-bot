@@ -4,7 +4,8 @@ const path = require('node:path');
 const { MessageFlags } = require('discord.js');
 const { nodes, texts, buttons, textLength } = require('./helpers/v2');
 const { loadWithMocks } = require('./helpers/load-with-mocks');
-const { sectionFields, patchPayloads, SECTIONS } = require('../src/services/patchLayout');
+const { sectionFields, patchPayloads, sendPatchPayload, SECTIONS } = require('../src/services/patchLayout');
+const { bannerUrl } = require('../src/services/patchCrawler');
 const ai = require('../src/services/aiSummarizer');
 const patch = { title: '테스트 패치', url: 'https://example.com/patch', content: '원문' };
 
@@ -68,4 +69,135 @@ test('롤·TFT crawler는 15000자 이후 스킨을 보존하고 관련 글은 �
     assert.match(result.content, /꼬리의 스킨/);
     assert.doesNotMatch(result.content, /이전 패치/);
   }
+});
+
+test('헤더 없는 4000자 초과 AI 응답과 긴 head + 첫 섹션 조각도 V2 4000자 한도 안에서 분할한다', () => {
+  // 1) ## 헤더 없이 6000자 응답 → sectionFields가 패치 요약 (계속) 여러 개로 나눔
+  const rawLong = Array.from({ length: 60 }, (_, i) => `요약줄${String(i).padStart(2, '0')}:${'가'.repeat(95)}`).join('\n');
+  const fromUnheaded = patchPayloads(ai.formatForDiscord(rawLong, patch), patch, {
+    gameName: 'League of Legends',
+    sections: SECTIONS.lol,
+  });
+  assert.ok(fromUnheaded.length >= 2, '긴 요약은 여러 카드로 나뉘어야 한다');
+  for (const p of fromUnheaded) {
+    assert.ok(textLength(p) <= 4000, `텍스트 ${textLength(p)}`);
+    assert.ok(nodes(p).length <= 40, `컴포넌트 ${nodes(p).length}`);
+  }
+  const joinedUnheaded = fromUnheaded.map((p) => texts(p).join('\n')).join('\n');
+  assert.ok(joinedUnheaded.includes('요약줄00:'));
+  assert.ok(joinedUnheaded.includes('요약줄59:'));
+
+  // 2) 단일 패치 요약이 5000자 + 첫 섹션이 3200자인 극단 입력 → head + 첫 조각이 한 카드로 합쳐져 4000자를 넘지 않는다
+  const extreme = patchPayloads(
+    {
+      ...ai.formatForDiscord('', patch),
+      fields: [
+        { name: '패치 요약', value: '갑'.repeat(5000), inline: false },
+        { name: '챔피언 상향', value: '을'.repeat(3200), inline: false },
+      ],
+    },
+    patch,
+    { gameName: 'League of Legends', sections: SECTIONS.lol }
+  );
+  assert.ok(extreme.length >= 3);
+  for (const p of extreme) {
+    assert.ok(textLength(p) <= 4000, `극단 케이스 텍스트 ${textLength(p)}`);
+    assert.ok(nodes(p).length <= 40, `극단 케이스 컴포넌트 ${nodes(p).length}`);
+  }
+  const allText = extreme.map((p) => texts(p).join('')).join('');
+  assert.equal((allText.match(/갑/g) || []).length, 5000);
+  assert.equal((allText.match(/을/g) || []).length, 3200);
+
+  // 3) head + 첫 섹션 조각만으로 3700자 예산을 넘으면 첫 조각을 다음 카드로 넘긴다
+  const splitFirst = patchPayloads(
+    {
+      ...ai.formatForDiscord('', patch),
+      fields: [
+        { name: '패치 요약', value: '병'.repeat(1000), inline: false },
+        { name: '챔피언 상향', value: '정'.repeat(3000), inline: false },
+      ],
+    },
+    patch,
+    { gameName: 'League of Legends', sections: SECTIONS.lol }
+  );
+  assert.equal(splitFirst.length, 2, 'head와 첫 섹션 조각이 서로 다른 카드로 분리된다');
+  for (const p of splitFirst) {
+    assert.ok(textLength(p) <= 4000, `분리 케이스 텍스트 ${textLength(p)}`);
+  }
+  assert.doesNotMatch(texts(splitFirst[0]).join('\n'), /### 챔피언 상향/);
+  assert.match(texts(splitFirst[1]).join('\n'), /### 챔피언 상향/);
+});
+
+test('AI 가 유사 섹션 제목을 쓰면 표준 제목으로 정규화해 보존하고, 허용 목록 외 섹션은 경고 로그 후 제외한다', (t) => {
+  const warns = [];
+  t.mock.method(console, 'warn', (...args) => warns.push(args.join(' ')));
+
+  const summary = [
+    '## 요약',
+    '핵심 요약입니다.',
+    '## 챔피언 버프',
+    '• **아리** — Q 피해 증가',
+    '## 아이템',
+    '• **무한의 대검** — 공격력 증가',
+    '## 스킨',
+    '겨울의 축복 아리',
+    '## 아레나 전용 변경',
+    '• **증강** — 조정',
+  ].join('\n');
+  const [card] = patchPayloads(ai.formatForDiscord(summary, patch), patch, {
+    gameName: 'League of Legends',
+    sections: SECTIONS.lol,
+  });
+  const body = texts(card).join('\n');
+  assert.match(body, /핵심 요약입니다\./);
+  assert.match(body, /### 챔피언 상향\n• \*\*아리\*\*/);
+  assert.match(body, /### 아이템 변경\n• \*\*무한의 대검\*\*/);
+  assert.match(body, /### 신규 스킨\n겨울의 축복 아리/);
+  assert.doesNotMatch(body, /아레나 전용 변경|증강/);
+  assert.ok(warns.some((w) => w.includes('아레나 전용 변경')), '탈락 섹션은 경고 로그를 남긴다');
+});
+
+test('bannerUrl은 cmsassets.rgpub.io 기존 쿼리를 보존하며 깨진 ?를 복구하고, sendPatchPayload는 배너 400 실패 시 배너 없이 재전송한다', async (t) => {
+  const warns = [];
+  t.mock.method(console, 'warn', (...args) => warns.push(args.join(' ')));
+
+  const fixed = bannerUrl('https://cmsassets.rgpub.io/sanity/images/a.jpg?accountingTag=LoL?w=500');
+  assert.equal(fixed, 'https://cmsassets.rgpub.io/sanity/images/a.jpg?accountingTag=LoL&w=1200&h=630&fit=crop&crop=center');
+  assert.equal(bannerUrl('http://cmsassets.rgpub.io/a.jpg'), null);
+
+  const withBanner = { ...patch, image: fixed };
+  const [payload] = patchPayloads(ai.formatForDiscord('## 패치 요약\n요약', withBanner), withBanner, { sections: SECTIONS.lol });
+  assert.ok(nodes(payload).some((n) => n.type === 12));
+
+  const attempts = [];
+  const channel = {
+    async send(p) {
+      attempts.push(p);
+      if (attempts.length === 1) {
+        const err = new Error('Invalid Form Body');
+        err.status = 400;
+        err.code = 50035;
+        throw err;
+      }
+      return { id: 'ok' };
+    },
+  };
+
+  await sendPatchPayload(channel, payload);
+  assert.equal(attempts.length, 2, '배너 400 실패 시 배너를 빼고 1회 재시도');
+  assert.ok(!nodes(attempts[1]).some((n) => n.type === 12), '재시도 payload에는 MediaGallery가 없다');
+  assert.deepEqual(texts(attempts[1]), texts(payload), '본문 텍스트는 그대로 유지');
+  assert.deepEqual(buttons(attempts[1]), buttons(payload), '원문 버튼은 그대로 유지');
+  assert.ok(warns.some((w) => w.includes('배너 없이 재시도')));
+
+  // 403 등 비미디어 오류는 배너 제거로 폴백하지 않고 그대로 전파한다
+  const permChannel = {
+    async send() {
+      const err = new Error('Missing Permissions');
+      err.status = 403;
+      err.code = 50013;
+      throw err;
+    },
+  };
+  await assert.rejects(() => sendPatchPayload(permChannel, payload), /Missing Permissions/);
 });

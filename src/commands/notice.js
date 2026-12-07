@@ -23,6 +23,7 @@ const {
 // /공지 → 제목·내용 입력창 → 나만 보이는 미리보기 [게시] [취소] → 채널에 게시
 // 초안은 메모리에만 둔다 (30분 뒤 만료). 봇이 재시작되면 다시 작성하면 된다.
 const DRAFT_TTL_MS = 30 * 60 * 1000;
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const drafts = new Map(); // id → { channelId, mentionEveryone, image, userId, title, body, createdAt }
 
 function sweepDrafts(now = Date.now()) {
@@ -57,6 +58,7 @@ module.exports = {
     .addAttachmentOption((opt) => opt.setName('이미지').setDescription('카드에 넣을 이미지 (선택)')),
 
   drafts,
+  MAX_IMAGE_BYTES,
 
   async execute(interaction) {
     if (!interaction.guild) {
@@ -67,6 +69,9 @@ module.exports = {
     const image = interaction.options.getAttachment('이미지');
     if (image && !image.contentType?.startsWith('image/')) {
       return interaction.reply({ content: '이미지 파일만 넣을 수 있어요.', ephemeral: true });
+    }
+    if (image && typeof image.size === 'number' && image.size > MAX_IMAGE_BYTES) {
+      return interaction.reply({ content: '이미지 파일은 10MB 이하만 넣을 수 있어요.', ephemeral: true });
     }
 
     const id = crypto.randomUUID();
@@ -101,8 +106,14 @@ module.exports = {
     if (!draft || draft.userId !== interaction.user.id) {
       return interaction.reply({ content: '초안이 만료됐어요. `/공지`를 다시 실행해주세요.', ephemeral: true });
     }
-    draft.title = interaction.fields.getTextInputValue('title').trim();
-    draft.body = interaction.fields.getTextInputValue('body').trim();
+    const title = interaction.fields.getTextInputValue('title').trim();
+    const body = interaction.fields.getTextInputValue('body').trim();
+    if (!title || !body) {
+      drafts.delete(id);
+      return interaction.reply({ content: '제목과 내용을 모두 입력해주세요 (공백만 입력할 수 없어요).', ephemeral: true });
+    }
+    draft.title = title;
+    draft.body = body;
 
     const preview = noticeFromDraft(draft, interaction.member, draft.image?.url);
     await interaction.reply({
@@ -123,15 +134,29 @@ module.exports = {
   async handleButton(interaction) {
     const [action, id] = interaction.customId.split(':');
     const draft = drafts.get(id);
-    const done = (text) => interaction.update({
-      flags: MessageFlags.IsComponentsV2,
-      components: [new TextDisplayBuilder().setContent(text)],
-    });
+    const done = (text) => {
+      const payload = {
+        flags: MessageFlags.IsComponentsV2,
+        components: [new TextDisplayBuilder().setContent(text)],
+      };
+      return interaction.deferred || interaction.replied
+        ? interaction.editReply(payload)
+        : interaction.update(payload);
+    };
     if (!draft || draft.userId !== interaction.user.id) return done('초안이 만료됐어요. `/공지`를 다시 실행해주세요.');
     if (action === 'notice_cancel') {
       drafts.delete(id);
       return done('공지를 취소했어요.');
     }
+    if (action !== 'notice_post' || !draft.title || !draft.body) {
+      drafts.delete(id);
+      return done('초안이 만료됐어요. `/공지`를 다시 실행해주세요.');
+    }
+
+    // 동기 선점: [게시] 중복 클릭 시 두 번째 요청이 통과하지 못하도록 즉시 초안을 꺼낸다
+    drafts.delete(id);
+    // 채널 조회·이미지 다운로드·전송이 3초를 넘겨도 인터랙션이 만료되지 않게 먼저 응답을 유예한다
+    await interaction.deferUpdate();
 
     const channel = await interaction.guild.channels.fetch(draft.channelId).catch(() => null);
     const me = interaction.guild.members.me;
@@ -147,14 +172,24 @@ module.exports = {
     const files = [];
     let imageUrl = null;
     if (draft.image) {
-      const { data } = await axios.get(draft.image.url, { responseType: 'arraybuffer', timeout: 15000 });
-      const name = draft.image.name.replace(/[^\w.\-]/g, '_') || 'notice.png';
+      let data;
+      try {
+        ({ data } = await axios.get(draft.image.url, {
+          responseType: 'arraybuffer',
+          timeout: 15000,
+          maxContentLength: MAX_IMAGE_BYTES,
+          maxBodyLength: MAX_IMAGE_BYTES,
+        }));
+      } catch (err) {
+        console.error('공지 이미지 다운로드 실패:', err.message);
+        return done('첨부 이미지를 가져오지 못했어요 (10MB 초과 또는 만료). `/공지`를 다시 실행해주세요.');
+      }
+      const name = (draft.image.name || '').replace(/[^\w.\-]/g, '_') || 'notice.png';
       files.push({ attachment: Buffer.from(data), name });
       imageUrl = `attachment://${name}`;
     }
 
     const posted = await channel.send({ ...noticeFromDraft(draft, interaction.member, imageUrl), files });
-    drafts.delete(id);
     return done(`공지를 올렸어요. ${posted.url}`);
   },
 };

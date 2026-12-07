@@ -1,5 +1,5 @@
 const { pool } = require('../db');
-const { patchLinkOf, componentFingerprint } = require('./patchLayout');
+const { patchLinkOf, componentFingerprint, sendPatchPayload } = require('./patchLayout');
 
 function canonicalUrl(value) {
   const url = new URL(value);
@@ -70,7 +70,7 @@ async function deliverPatch(game, channel, patchUrl, buildPayloads) {
           // V2 카드는 content 가 비어 있으므로 글자·버튼 지문으로 같은 카드인지 본다
           (!payload.components || componentFingerprint(message.components) === componentFingerprint(payload.components))
         );
-        if (!found) await channel.send(payload);
+        if (!found) await sendPatchPayload(channel, payload);
         await db.query(
           'UPDATE patch_deliveries SET next_index=$4 WHERE game=$1 AND channel_id=$2 AND patch_url=$3',
           [game, channel.id, url, i + 1]

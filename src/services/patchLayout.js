@@ -81,6 +81,22 @@ ${SECTIONS[game].map(title => `## ${title}`).join('\n')}
 ${patchData.content}`;
 }
 
+function splitChunks(text, maxLen) {
+  const chunks = [];
+  let value = text;
+  while (value) {
+    let end = Math.min(maxLen, value.length);
+    if (value.length > end) {
+      const newline = value.lastIndexOf('\n', end);
+      if (newline > 0) end = newline;
+      else if (/[\uD800-\uDBFF]/.test(value[end - 1])) end--;
+    }
+    chunks.push(value.slice(0, end));
+    value = value.slice(end).replace(/^\n/, '');
+  }
+  return chunks;
+}
+
 function sectionFields(summary) {
   const sections = [];
   for (const line of summary.split('\n')) {
@@ -92,18 +108,11 @@ function sectionFields(summary) {
   }
   const fields = [];
   for (const section of sections) {
-    let value = section.lines.join('\n').trim();
+    const value = section.lines.join('\n').trim();
     if (!value || /^(?:[-•]\s*)?(?:해당 없음|없음)[.!]?$/.test(value)) continue;
     let part = 0;
-    while (value) {
-      let end = Math.min(1024, value.length);
-      if (value.length > end) {
-        const newline = value.lastIndexOf('\n', end);
-        if (newline > 0) end = newline;
-        else if (/[\uD800-\uDBFF]/.test(value[end - 1])) end--;
-      }
-      fields.push({ name: (section.name + (part++ ? ' (계속)' : '')).slice(0, 256), value: value.slice(0, end), inline: false });
-      value = value.slice(end).replace(/^\n/, '');
+    for (const chunk of splitChunks(value, 1024)) {
+      fields.push({ name: (section.name + (part++ ? ' (계속)' : '')).slice(0, 256), value: chunk, inline: false });
     }
   }
   return fields;
@@ -130,6 +139,37 @@ const baseName = (name) => name.replace(/ \(계속\)$/, '');
 const pieceText = (field) =>
   field.name.endsWith(' (계속)') ? field.value : `### ${field.name}\n${field.value}`;
 
+// AI 가 프롬프트 제목과 조금 다르게 써도 허용 목록의 표준 제목으로 맞춘다.
+const SECTION_ALIASES = [
+  [/^(?:패치\s*)?요약$|^핵심\s*요약$/, '패치 요약'],
+  [/^(?:챔피언\s*)?(?:상향|버프)(?:\s*\(.*\))?$|^버프\s*\(상향\)$/, '챔피언 상향'],
+  [/^(?:챔피언\s*)?(?:하향|너프)(?:\s*\(.*\))?$|^너프\s*\(하향\)$/, '챔피언 하향'],
+  [/^(?:챔피언\s*)(?:조정|변경|밸런스(?:\s*조정)?)(?:\s*\(.*\))?$/, '챔피언 조정'],
+  [/^아이템(?:\s*(?:변경|상향|하향|조정|밸런스))?(?:\s*\(.*\))?$/, '아이템 변경'],
+  [/^(?:신규\s*|출시\s*예정\s*)?스킨(?:\s*(?:출시|및\s*크로마))?$/, '신규 스킨'],
+];
+
+function resolveSectionName(name, sections) {
+  if (!sections) return name;
+  if (sections.includes(name)) return name;
+  for (const [pattern, canonical] of SECTION_ALIASES) {
+    if (pattern.test(name) && sections.includes(canonical)) return canonical;
+  }
+  return null;
+}
+
+function fitPiece(piece, maxLen) {
+  if (pieceText(piece).length <= maxLen) return [piece];
+  const headingLen = piece.name.endsWith(' (계속)') ? 0 : `### ${piece.name}\n`.length;
+  const firstMax = Math.max(100, maxLen - headingLen);
+  const contName = `${baseName(piece.name)} (계속)`;
+  return splitChunks(piece.value, firstMax).map((value, idx) => ({
+    ...piece,
+    name: idx === 0 ? piece.name : contName,
+    value,
+  }));
+}
+
 function sectionGap(container) {
   container.addSeparatorComponents(new SeparatorBuilder().setSpacing(SeparatorSpacingSize.Small).setDivider(false));
 }
@@ -143,30 +183,64 @@ function sectionGap(container) {
  * @param {string[]} [o.sections] 카드에 남길 섹션 이름. AI 가 다른 섹션을 덧붙여도 걸러낸다.
  */
 function patchPayloads(data, patchData, { summaryFailed = false, gameName, sections } = {}) {
-  const fields = [...data.fields];
-  let lead = '';
-  if (summaryFailed) {
-    lead = `AI 요약을 만들지 못했어요. 아래 **${PATCH_LINK_LABEL}** 버튼에서 확인해주세요.`;
-    fields.length = 0;
-  } else {
-    while (fields.length && baseName(fields[0].name) === SUMMARY_SECTION) {
-      lead += (lead ? '\n' : '') + fields.shift().value;
-    }
-  }
-  const pieces = fields.filter((f) =>
-    baseName(f.name) !== SUMMARY_SECTION && (!sections || sections.includes(baseName(f.name)))
-  );
-
-  const head = [gameName ? `-# ${gameName} 패치노트` : null, `## ${shortPatchTitle(data.title)}`, lead]
+  const header = [gameName ? `-# ${gameName} 패치노트` : null, `## ${shortPatchTitle(data.title).slice(0, 256)}`]
     .filter(Boolean).join('\n');
   const tail = `-# ${data.footer?.text ? `${data.footer.text} · ` : ''}<t:${Math.floor(Date.now() / 1000)}:D>`;
+  const maxLeadLen = Math.max(100, Math.min(1024, CARD_TEXT_BUDGET - header.length - 1 - tail.length));
+  const maxPieceLen = Math.max(200, CARD_TEXT_BUDGET - tail.length);
 
-  // 섹션을 카드(메시지) 단위로 나눈다
+  let lead = '';
+  let pieces = [];
+  if (summaryFailed) {
+    lead = `AI 요약을 만들지 못했어요. 아래 **${PATCH_LINK_LABEL}** 버튼에서 확인해주세요.`;
+  } else {
+    const normalized = [];
+    const dropped = new Set();
+    for (const field of data.fields) {
+      const isCont = field.name.endsWith(' (계속)');
+      const rawBase = baseName(field.name);
+      const resolved = resolveSectionName(rawBase, sections);
+      if (!resolved) {
+        dropped.add(rawBase);
+        continue;
+      }
+      normalized.push(resolved === rawBase
+        ? field
+        : { ...field, name: isCont ? `${resolved} (계속)` : resolved });
+    }
+    if (dropped.size) {
+      console.warn(`[patchLayout] 허용 목록에 없어 제외된 섹션: ${[...dropped].join(', ')}`);
+    }
+
+    const summaryCont = [];
+    let idx = 0;
+    while (idx < normalized.length && baseName(normalized[idx].name) === SUMMARY_SECTION) {
+      const limit = !lead ? maxLeadLen : maxPieceLen;
+      for (const chunk of splitChunks(normalized[idx].value, limit)) {
+        if (!lead) lead = chunk;
+        else summaryCont.push({ name: `${SUMMARY_SECTION} (계속)`, value: chunk, inline: false });
+      }
+      idx++;
+    }
+
+    pieces = [
+      ...summaryCont,
+      ...normalized
+        .slice(idx)
+        .filter((f) => baseName(f.name) !== SUMMARY_SECTION)
+        .flatMap((f) => fitPiece(f, maxPieceLen)),
+    ];
+  }
+
+  const head = [header, lead].filter(Boolean).join('\n');
+
+  // 섹션을 카드(메시지) 단위로 나눈다 (첫 카드는 이미 head 가 있으므로 첫 조각도 한도를 넘기면 다음 카드로 넘긴다)
   const cards = [[]];
   let used = head.length + tail.length;
   for (const piece of pieces) {
     const size = pieceText(piece).length;
-    if (cards.at(-1).length && (used + size > CARD_TEXT_BUDGET || cards.at(-1).length >= CARD_MAX_PIECES)) {
+    const hasContent = cards.length === 1 || cards.at(-1).length > 0;
+    if (hasContent && (used + size > CARD_TEXT_BUDGET || cards.at(-1).length >= CARD_MAX_PIECES)) {
       cards.push([]);
       used = tail.length;
     }
@@ -241,11 +315,60 @@ function componentFingerprint(components) {
   return parts.join('\n');
 }
 
+/** 배너(MediaGallery, type 12)만 뺀 복사본. 배너가 없으면 null. */
+function withoutMediaGallery(payload) {
+  let removed = false;
+  const strip = (node) => {
+    if (!node || typeof node !== 'object') return node;
+    const plain = typeof node.toJSON === 'function' ? node.toJSON() : node;
+    const copy = { ...plain };
+    if (Array.isArray(copy.components)) {
+      copy.components = copy.components
+        .filter((child) => {
+          const c = typeof child?.toJSON === 'function' ? child.toJSON() : child;
+          if (c?.type === 12) {
+            removed = true;
+            return false;
+          }
+          return true;
+        })
+        .map(strip);
+    }
+    return copy;
+  };
+  const components = (payload.components || [])
+    .filter((child) => {
+      const c = typeof child?.toJSON === 'function' ? child.toJSON() : child;
+      if (c?.type === 12) {
+        removed = true;
+        return false;
+      }
+      return true;
+    })
+    .map(strip);
+  return removed ? { ...payload, components } : null;
+}
+
+/** 배너 이미지 404·CDN 거부로 Discord가 400/50035를 반환하면 배너만 빼고 재전송한다. */
+async function sendPatchPayload(channel, payload) {
+  try {
+    return await channel.send(payload);
+  } catch (err) {
+    const isMediaError = err?.status === 400 || err?.code === 50035;
+    const fallback = isMediaError ? withoutMediaGallery(payload) : null;
+    if (!fallback) throw err;
+    console.warn(`[patchLayout] 배너 포함 전송 실패(${err.code ?? err.status}), 배너 없이 재시도:`, err.message);
+    return channel.send(fallback);
+  }
+}
+
 module.exports = {
   SECTIONS,
   buildSummaryPrompt,
   sectionFields,
   patchPayloads,
+  withoutMediaGallery,
+  sendPatchPayload,
   shortPatchTitle,
   patchLinkFrom,
   patchLinkOf,

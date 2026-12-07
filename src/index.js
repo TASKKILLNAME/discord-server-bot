@@ -347,9 +347,11 @@ client.on(Events.InteractionCreate, async (interaction) => {
         await client.commands.get('공지').handleButton(interaction);
       } catch (error) {
         console.error('공지 버튼 오류:', error);
-        if (!interaction.replied && !interaction.deferred) {
-          await interaction.reply({ content: '❌ 공지 게시 중 오류가 발생했습니다.', ephemeral: true });
-        }
+        const msg = { content: '❌ 공지 게시 중 오류가 발생했습니다.', ephemeral: true };
+        const sendErr = interaction.replied || interaction.deferred
+          ? interaction.followUp(msg)
+          : interaction.reply(msg);
+        await sendErr.catch((replyErr) => console.error('공지 버튼 오류 응답 실패:', replyErr.message));
       }
       return;
     }

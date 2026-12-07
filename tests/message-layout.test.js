@@ -1,12 +1,14 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const path = require('node:path');
 const test = require('node:test');
 const { MessageFlags, ButtonStyle, PermissionFlagsBits } = require('discord.js');
 
 const { lckMessage } = require('../src/services/chzzkService');
 const { patchPayloads, patchLinkOf, SECTIONS } = require('../src/services/patchLayout');
 const { nodes, texts } = require('./helpers/v2');
+const { loadWithMocks } = require('./helpers/load-with-mocks');
 const { formatForDiscord } = require('../src/services/aiSummarizer');
 const { isGameEnabled } = require('../src/services/unifiedPatchScheduler');
 const { welcomeMessage } = require('../src/services/welcomeService');
@@ -101,7 +103,24 @@ test('공지 카드는 전체알림일 때만 @everyone 을 허용하고, 최대
   assert.ok(total <= 4000, `텍스트 합계 ${total}`);
 });
 
+function makeButtonInteraction({ customId, user, guild, member, onDefer }) {
+  const interaction = {
+    customId, user, guild, member,
+    deferred: false, replied: false,
+    deferCount: 0, result: null,
+    async deferUpdate() {
+      this.deferCount++;
+      this.deferred = true;
+      if (onDefer) await onDefer();
+    },
+    async update(p) { this.replied = true; this.result = p; },
+    async editReply(p) { this.result = p; },
+  };
+  return interaction;
+}
+
 test('/공지 는 입력창 → 나만 보이는 미리보기 → 게시 순서로 동작하고, 다른 사람은 남의 초안을 게시할 수 없다', async () => {
+  notice.drafts.clear();
   const sent = [];
   const channel = {
     id: 'c1',
@@ -132,22 +151,24 @@ test('/공지 는 입력창 → 나만 보이는 미리보기 → 게시 순서�
   const postId = ids.find((id) => id.startsWith('notice_post:'));
   assert.ok(postId && ids.some((id) => id.startsWith('notice_cancel:')));
 
-  let intruder;
-  await notice.handleButton({ customId: postId, user: { id: 'someone' }, guild, member, async update(p) { intruder = p; } });
+  const intruder = makeButtonInteraction({ customId: postId, user: { id: 'someone' }, guild, member });
+  await notice.handleButton(intruder);
   assert.equal(sent.length, 0, '남의 초안은 게시 안 됨');
-  assert.match(textOf(intruder), /만료/);
+  assert.match(textOf(intruder.result), /만료/);
 
-  let result;
-  await notice.handleButton({ customId: postId, user: { id: 'owner' }, guild, member, async update(p) { result = p; } });
+  const postClick = makeButtonInteraction({ customId: postId, user: { id: 'owner' }, guild, member });
+  await notice.handleButton(postClick);
+  assert.equal(postClick.deferCount, 1, '3초 타임아웃 방지를 위해 deferUpdate 호출');
   assert.equal(sent.length, 1);
   assert.equal(sent[0].flags & MessageFlags.IsComponentsV2, MessageFlags.IsComponentsV2);
   assert.deepEqual(sent[0].allowedMentions, { parse: ['everyone'] });
   assert.match(textOf(sent[0]), /## 서버 개편 안내/);
-  assert.match(textOf(result), /공지를 올렸어요/);
+  assert.match(textOf(postClick.result), /공지를 올렸어요/);
   assert.equal(notice.drafts.size, 0, '게시 후 초안 삭제');
 });
 
 test('/공지 게시 전 봇 권한이 없으면 올리지 않고 알려준다', async () => {
+  notice.drafts.clear();
   const sent = [];
   const channel = { id: 'c2', permissionsFor: () => ({ has: (list) => !list.includes(PermissionFlagsBits.MentionEveryone) }), async send(p) { sent.push(p); } };
   const guild = { id: 'g', members: { me: { id: 'bot' } }, channels: { fetch: async () => channel } };
@@ -155,11 +176,180 @@ test('/공지 게시 전 봇 권한이 없으면 올리지 않고 알려준다',
   await notice.execute({ guild, user: { id: 'owner' }, options: { getChannel: () => channel, getAttachment: () => null, getBoolean: () => true }, async showModal(m) { modal = m; } });
   const id = modal.toJSON().custom_id.split(':')[1];
   await notice.handleModal({ customId: `notice_modal:${id}`, user: { id: 'owner' }, member: {}, fields: { getTextInputValue: () => 'x' }, async reply() {} });
-  let result;
-  await notice.handleButton({ customId: `notice_post:${id}`, user: { id: 'owner' }, guild, member: {}, async update(p) { result = p; } });
+  const click = makeButtonInteraction({ customId: `notice_post:${id}`, user: { id: 'owner' }, guild, member: {} });
+  await notice.handleButton(click);
+  assert.equal(click.deferCount, 1);
   assert.equal(sent.length, 0);
-  assert.match(textOf(result), /권한이 없어요/);
-  assert.match(textOf(result), /@everyone 멘션/);
+  assert.match(textOf(click.result), /권한이 없어요/);
+  assert.match(textOf(click.result), /@everyone 멘션/);
+});
+
+test('/공지 이미지 첨부는 deferUpdate 후 axios로 내려받아 attachment:// 로 게시하고, 다운로드 실패·용량 초과를 차단한다', async (t) => {
+  t.mock.method(console, 'error', () => {});
+  const order = [];
+  const axiosCalls = [];
+  let failDownload = false;
+  const mockedNotice = loadWithMocks(path.resolve(__dirname, '../src/commands/notice.js'), {
+    axios: {
+      async get(url, opts) {
+        order.push('axios');
+        axiosCalls.push({ url, opts });
+        if (failDownload) throw new Error('maxContentLength size exceeded');
+        return { data: Buffer.from('fake-png-bytes') };
+      },
+    },
+  });
+
+  const sent = [];
+  const channel = {
+    id: 'c3',
+    permissionsFor: () => ({ has: () => true }),
+    async send(p) { order.push('send'); sent.push(p); return { url: 'https://discord.com/channels/g/c3/m1' }; },
+  };
+  const guild = { id: 'g', members: { me: { id: 'bot' } }, channels: { fetch: async () => channel } };
+
+  // 10MB 초과 첨부는 모달 열기 전에 거절
+  let oversizedReply;
+  await mockedNotice.execute({
+    guild, user: { id: 'owner' },
+    options: {
+      getChannel: () => channel,
+      getAttachment: () => ({ url: 'https://cdn.example/huge.png', name: 'huge.png', contentType: 'image/png', size: mockedNotice.MAX_IMAGE_BYTES + 1 }),
+      getBoolean: () => false,
+    },
+    async reply(p) { oversizedReply = p; },
+  });
+  assert.match(oversizedReply.content, /10MB 이하/);
+
+  // 정상 이미지 첨부 → deferUpdate → axios(maxContentLength 포함) → attachment:// 전송
+  let modal;
+  await mockedNotice.execute({
+    guild, user: { id: 'owner' },
+    options: {
+      getChannel: () => channel,
+      getAttachment: () => ({ url: 'https://cdn.example/banner.png', name: '한글 배너.png', contentType: 'image/png', size: 1024 }),
+      getBoolean: () => false,
+    },
+    async showModal(m) { modal = m; },
+  });
+  const id = modal.toJSON().custom_id.split(':')[1];
+  await mockedNotice.handleModal({
+    customId: `notice_modal:${id}`, user: { id: 'owner' }, member: { displayName: '서버장' },
+    fields: { getTextInputValue: (k) => (k === 'title' ? '이미지 공지' : '본문 내용') },
+    async reply() {},
+  });
+
+  const click = makeButtonInteraction({
+    customId: `notice_post:${id}`, user: { id: 'owner' }, guild, member: { displayName: '서버장' },
+    onDefer: () => order.push('defer'),
+  });
+  await mockedNotice.handleButton(click);
+
+  assert.deepEqual(order, ['defer', 'axios', 'send']);
+  assert.equal(axiosCalls.length, 1);
+  assert.equal(axiosCalls[0].url, 'https://cdn.example/banner.png');
+  assert.equal(axiosCalls[0].opts.responseType, 'arraybuffer');
+  assert.equal(axiosCalls[0].opts.maxContentLength, mockedNotice.MAX_IMAGE_BYTES);
+  assert.equal(axiosCalls[0].opts.maxBodyLength, mockedNotice.MAX_IMAGE_BYTES);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].files.length, 1);
+  const uploadedName = sent[0].files[0].name;
+  assert.match(uploadedName, /^[\w.\-]+$/);
+  assert.deepEqual(sent[0].files[0].attachment, Buffer.from('fake-png-bytes'));
+  const gallery = nodes(sent[0]).find((n) => n.type === 12);
+  assert.equal(gallery.items[0].media.url, `attachment://${uploadedName}`);
+
+  // 다운로드 실패 시 게시하지 않고 사용자에게 안내
+  failDownload = true;
+  await mockedNotice.execute({
+    guild, user: { id: 'owner' },
+    options: {
+      getChannel: () => channel,
+      getAttachment: () => ({ url: 'https://cdn.example/fail.png', name: 'fail.png', contentType: 'image/png', size: 1024 }),
+      getBoolean: () => false,
+    },
+    async showModal(m) { modal = m; },
+  });
+  const id2 = modal.toJSON().custom_id.split(':')[1];
+  await mockedNotice.handleModal({
+    customId: `notice_modal:${id2}`, user: { id: 'owner' }, member: {},
+    fields: { getTextInputValue: () => 'x' },
+    async reply() {},
+  });
+  const click2 = makeButtonInteraction({ customId: `notice_post:${id2}`, user: { id: 'owner' }, guild, member: {} });
+  await mockedNotice.handleButton(click2);
+  assert.equal(sent.length, 1, '다운로드 실패 시 게시하지 않음');
+  assert.match(textOf(click2.result), /이미지를 가져오지 못했어요/);
+});
+
+test('/공지 [게시] 버튼을 동시에 두 번 눌러도 1번만 게시된다', async () => {
+  notice.drafts.clear();
+  let releaseSend;
+  const sendGate = new Promise((resolve) => { releaseSend = resolve; });
+  const sent = [];
+  const channel = {
+    id: 'c4',
+    permissionsFor: () => ({ has: () => true }),
+    async send(p) {
+      await sendGate;
+      sent.push(p);
+      return { url: 'https://discord.com/channels/g/c4/m1' };
+    },
+  };
+  const guild = { id: 'g', members: { me: { id: 'bot' } }, channels: { fetch: async () => channel } };
+  let modal;
+  await notice.execute({
+    guild, user: { id: 'owner' },
+    options: { getChannel: () => channel, getAttachment: () => null, getBoolean: () => true },
+    async showModal(m) { modal = m; },
+  });
+  const id = modal.toJSON().custom_id.split(':')[1];
+  await notice.handleModal({
+    customId: `notice_modal:${id}`, user: { id: 'owner' }, member: { displayName: '서버장' },
+    fields: { getTextInputValue: (k) => (k === 'title' ? '중복 방지 테스트' : '내용') },
+    async reply() {},
+  });
+
+  const first = makeButtonInteraction({ customId: `notice_post:${id}`, user: { id: 'owner' }, guild, member: { displayName: '서버장' } });
+  const second = makeButtonInteraction({ customId: `notice_post:${id}`, user: { id: 'owner' }, guild, member: { displayName: '서버장' } });
+
+  const pending = Promise.all([notice.handleButton(first), notice.handleButton(second)]);
+  releaseSend();
+  await pending;
+
+  assert.equal(sent.length, 1, '동시 클릭에도 공지는 1번만 게시');
+  assert.match(textOf(first.result), /공지를 올렸어요/);
+  assert.match(textOf(second.result), /만료/);
+  assert.equal(notice.drafts.size, 0);
+});
+
+test('/공지 모달에 공백만 입력하면 미리보기 없이 거절하고, noticeMessage도 빈 제목·본문을 거부한다', async () => {
+  notice.drafts.clear();
+  const channel = { id: 'c5' };
+  const guild = { id: 'g' };
+
+  for (const [title, body] of [['   \t ', '정상 내용'], ['정상 제목', ' \n  ']]) {
+    let modal;
+    await notice.execute({
+      guild, user: { id: 'owner' },
+      options: { getChannel: () => channel, getAttachment: () => null, getBoolean: () => false },
+      async showModal(m) { modal = m; },
+    });
+    const modalId = modal.toJSON().custom_id;
+    let reply;
+    await notice.handleModal({
+      customId: modalId, user: { id: 'owner' }, member: { displayName: '서버장' },
+      fields: { getTextInputValue: (k) => (k === 'title' ? title : body) },
+      async reply(p) { reply = p; },
+    });
+    assert.equal(reply.ephemeral, true);
+    assert.match(reply.content, /공백만 입력할 수 없어요/);
+    assert.equal(reply.components, undefined, 'V2 미리보기를 만들지 않는다');
+    assert.equal(notice.drafts.size, 0, '거절된 초안은 메모리에서 제거');
+  }
+
+  assert.throws(() => noticeMessage({ title: '   ', body: '내용', authorName: '서버장', createdAt: new Date() }));
+  assert.throws(() => noticeMessage({ title: '제목', body: '\n  ', authorName: '서버장', createdAt: new Date() }));
 });
 
 test('패치노트는 당분간 롤만: TFT 는 자동 알림도 슬래시 명령도 꺼져 있다', () => {

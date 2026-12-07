@@ -1,4 +1,4 @@
-const { patchPayloads, SECTIONS } = require('./patchLayout');
+const { patchPayloads, sendPatchPayload, SECTIONS } = require('./patchLayout');
 const cron = require('node-cron');
 const fs = require('fs');
 const path = require('path');
@@ -138,7 +138,7 @@ function makeGameApi(gameKey) {
       const summaryFailed = summary.startsWith(SUMMARY_FAILED_MARKER);
 
       for (const payload of buildPatchMessages(gameKey, embedData, patchData, summaryFailed)) {
-        await channel.send(payload);
+        await sendPatchPayload(channel, payload);
       }
     },
   };
