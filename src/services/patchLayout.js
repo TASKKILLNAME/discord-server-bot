@@ -8,6 +8,7 @@ const {
   MediaGalleryItemBuilder,
   ButtonBuilder,
   ButtonStyle,
+  ChannelFlags,
   MessageFlags,
 } = require('discord.js');
 
@@ -502,6 +503,50 @@ async function sendPatchPayload(channel, payload) {
   }
 }
 
+/** 포럼 게시물 제목 (최대 100자). */
+function forumPostTitle(title) {
+  return (shortPatchTitle(title) || '패치노트').trim().slice(0, 100) || '패치노트';
+}
+
+/** V2 카드 payload에서 첫 `## 제목`을 추출해 포럼 게시물 제목으로 복구한다. */
+function titleFromPayload(payload) {
+  let found = null;
+  walkComponents(payload?.components, (node) => {
+    if (found || node.type !== 10 || typeof node.content !== 'string') return;
+    const match = /^##\s+(.+)$/m.exec(node.content);
+    if (match) found = match[1].trim();
+  });
+  return found ? found.slice(0, 100) : null;
+}
+
+/** 포럼 채널에서 게임 이름과 일치하는 태그 ID를 찾는다. 태그 필수 포럼인데 일치 태그가 없으면 첫 태그로 폴백한다. */
+function resolveForumTagIds(forumChannel, tagNames = []) {
+  const available = forumChannel?.availableTags || [];
+  if (!available.length) return [];
+  const wanted = tagNames.map((n) => String(n).trim().toLowerCase()).filter(Boolean);
+  for (const name of wanted) {
+    const match = available.find((tag) => String(tag.name || '').trim().toLowerCase() === name);
+    if (match) return [match.id];
+  }
+  if (forumChannel?.flags?.has?.(ChannelFlags.RequireTag)) {
+    return [available[0].id];
+  }
+  return [];
+}
+
+/** 포럼 채널에 패치 게시물(스레드)을 생성한다. 배너 400/50035 실패 시 배너만 빼고 재시도한다. */
+async function createPatchThread(forumChannel, { name, appliedTags = [], payload }) {
+  try {
+    return await forumChannel.threads.create({ name, appliedTags, message: payload });
+  } catch (err) {
+    const isMediaError = err?.status === 400 || err?.code === 50035;
+    const fallback = isMediaError ? withoutMediaGallery(payload) : null;
+    if (!fallback) throw err;
+    console.warn(`[patchLayout] 포럼 배너 포함 게시 실패(${err.code ?? err.status}), 배너 없이 재시도:`, err.message);
+    return forumChannel.threads.create({ name, appliedTags, message: fallback });
+  }
+}
+
 module.exports = {
   SECTIONS,
   buildSummaryPrompt,
@@ -510,6 +555,10 @@ module.exports = {
   highlightChanges,
   withoutMediaGallery,
   sendPatchPayload,
+  createPatchThread,
+  forumPostTitle,
+  titleFromPayload,
+  resolveForumTagIds,
   shortPatchTitle,
   patchLinkFrom,
   patchLinkOf,

@@ -201,3 +201,41 @@ test('bannerUrl은 cmsassets.rgpub.io 기존 쿼리를 보존하며 깨진 ?를 
   };
   await assert.rejects(() => sendPatchPayload(permChannel, payload), /Missing Permissions/);
 });
+
+test('수동 sendPatchToChannel도 포럼 채널이면 버전 제목·태그로 게시물을 만들고 후속 카드를 스레드에 이어 보낸다', async () => {
+  const { ChannelType } = require('discord.js');
+  const scheduler = loadWithMocks(path.resolve(__dirname, '../src/services/unifiedPatchScheduler'), {
+    './aiSummarizer': {
+      ...ai,
+      summarizePatchNotes: async () => `## ${SECTIONS.lol[1]}\n${Array.from({ length: 28 }, (_, i) => `• **항목${i}** — 내용`).join('\n')}`,
+    },
+  });
+
+  const created = [];
+  const replies = [];
+  const forum = {
+    type: ChannelType.GuildForum,
+    availableTags: [{ id: 't-lol', name: 'LoL' }],
+    threads: {
+      async create(opts) {
+        created.push(opts);
+        return {
+          url: 'https://discord.com/channels/g/t1',
+          async send(p) { replies.push(p); },
+        };
+      },
+    },
+  };
+
+  const thread = await scheduler.lol.sendPatchToChannel(forum, {
+    ...patch,
+    title: '리그 오브 레전드 26.23 패치 노트',
+  });
+  assert.equal(thread.url, 'https://discord.com/channels/g/t1');
+  assert.equal(created.length, 1);
+  assert.equal(created[0].name, '26.23 패치');
+  assert.deepEqual(created[0].appliedTags, ['t-lol']);
+  const allPayloads = [created[0].message, ...replies];
+  const body = allPayloads.map((p) => texts(p).join('\n')).join('\n');
+  for (let i = 0; i < 28; i++) assert.ok(body.includes(`**항목${i}**`), `항목${i}`);
+});

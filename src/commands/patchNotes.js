@@ -17,17 +17,23 @@ module.exports = {
       sub
         .setName('최신')
         .setDescription('최신 롤 패치노트를 AI로 요약해서 보여줍니다')
+        .addChannelOption((opt) =>
+          opt
+            .setName('채널')
+            .setDescription('게시할 채널 또는 포럼 (비워두면 현재 채널)')
+            .addChannelTypes(ChannelType.GuildText, ChannelType.GuildForum, ChannelType.GuildAnnouncement)
+        )
     )
     .addSubcommand((sub) =>
       sub
         .setName('설정')
-        .setDescription('패치노트 자동 알림 채널을 설정합니다')
+        .setDescription('패치노트 자동 알림 채널(텍스트 또는 포럼)을 설정합니다')
         .addChannelOption((opt) =>
           opt
             .setName('채널')
-            .setDescription('패치노트를 받을 채널')
+            .setDescription('패치노트를 받을 채널 또는 포럼')
             .setRequired(true)
-            .addChannelTypes(ChannelType.GuildText)
+            .addChannelTypes(ChannelType.GuildText, ChannelType.GuildForum, ChannelType.GuildAnnouncement)
         )
     )
     .addSubcommand((sub) =>
@@ -80,14 +86,16 @@ module.exports = {
         return interaction.editReply({ embeds: [errorEmbed] });
       }
 
+      const targetChannel = interaction.options.getChannel('채널') || interaction.channel;
+      const createdThread = await sendPatchToChannel(targetChannel, patchData);
+
       // 기존 메시지 수정으로 로딩 메시지 제거
       await interaction.editReply({
-        content: '✅ 패치노트 요약이 완료되었습니다!',
+        content: createdThread
+          ? `✅ 패치노트 포럼 게시물을 올렸습니다! ${createdThread.url}`
+          : '✅ 패치노트 요약이 완료되었습니다!',
         embeds: [],
       });
-
-      // 패치노트를 현재 채널에 전송
-      await sendPatchToChannel(interaction.channel, patchData);
     } catch (err) {
       console.error('패치노트 명령어 오류:', err);
 

@@ -27,9 +27,9 @@ module.exports = {
         .addChannelOption((opt) =>
           opt
             .setName('채널')
-            .setDescription('TFT 패치노트를 받을 채널')
+            .setDescription('TFT 패치노트를 받을 채널 또는 포럼')
             .setRequired(true)
-            .addChannelTypes(ChannelType.GuildText)
+            .addChannelTypes(ChannelType.GuildText, ChannelType.GuildForum, ChannelType.GuildAnnouncement)
         )
     )
     .addSubcommand((sub) =>

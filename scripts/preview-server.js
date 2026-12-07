@@ -14,7 +14,14 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { ChannelType, OverwriteType, PermissionFlagsBits, PermissionsBitField } = require('discord.js');
+const {
+  ChannelType,
+  ForumLayoutType,
+  OverwriteType,
+  PermissionFlagsBits,
+  PermissionsBitField,
+  SortOrderType,
+} = require('discord.js');
 const { createRoom, MEMBER_ALLOW } = require('../src/services/privateRoomService');
 const { LEADER_ROLE_NAME } = require('../src/constants/serverLayout');
 
@@ -43,7 +50,14 @@ const PUBLIC = {
   channels: [
     { name: '공지', type: ChannelType.GuildText, readOnly: true },
     { name: '자유채팅', type: ChannelType.GuildText },
-    { name: '패치노트', type: ChannelType.GuildText, readOnly: true },
+    {
+      name: '패치노트',
+      type: ChannelType.GuildText,
+      preferForum: true,
+      readOnly: true,
+      topic: '롤 패치노트 요약 아카이브 — 패치별 댓글로 자유롭게 얘기해요',
+      availableTags: [{ name: 'LoL' }],
+    },
     { name: '방송알림', type: ChannelType.GuildText, readOnly: true, topic: 'LCK 등 방송 시작 알림' },
     { name: '자유 음성', type: ChannelType.GuildVoice },
   ],
@@ -85,17 +99,38 @@ async function buildPreview(guild, botMember, layout = loadLayout()) {
     publicCat = await guild.channels.create({ name: PUBLIC.name, type: ChannelType.GuildCategory, reason: '개편 미리보기' });
     log.push(`🆕 ${PUBLIC.name}`);
   }
+  const hasCommunity = Boolean(guild.features?.includes?.('COMMUNITY'));
   for (const ch of PUBLIC.channels) {
-    const exists = guild.channels.cache.find((c) => c.parentId === publicCat.id && c.type === ch.type && c.name === ch.name);
+    const useForum = Boolean(ch.preferForum && hasCommunity);
+    const channelType = useForum ? ChannelType.GuildForum : ch.type;
+    const exists = guild.channels.cache.find((c) =>
+      c.parentId === publicCat.id &&
+      c.name === ch.name &&
+      (c.type === channelType || (ch.preferForum && (c.type === ChannelType.GuildForum || c.type === ChannelType.GuildText)))
+    );
     if (!exists) {
       await guild.channels.create({
         name: ch.name,
-        type: ch.type,
+        type: channelType,
         parent: publicCat.id,
         topic: ch.topic,
-        permissionOverwrites: ch.readOnly
-          ? [{ id: guild.roles.everyone.id, type: OverwriteType.Role, deny: [PermissionFlagsBits.SendMessages] }]
-          : undefined,
+        ...(useForum
+          ? {
+              defaultForumLayout: ForumLayoutType.GalleryView,
+              defaultSortOrder: SortOrderType.CreationDate,
+              availableTags: ch.availableTags,
+            }
+          : {}),
+        permissionOverwrites: useForum
+          ? [{
+              id: guild.roles.everyone.id,
+              type: OverwriteType.Role,
+              deny: [PermissionFlagsBits.SendMessages],
+              allow: [PermissionFlagsBits.SendMessagesInThreads],
+            }]
+          : ch.readOnly
+            ? [{ id: guild.roles.everyone.id, type: OverwriteType.Role, deny: [PermissionFlagsBits.SendMessages] }]
+            : undefined,
         reason: '개편 미리보기',
       });
       log.push(`🆕 ${PUBLIC.name} › ${ch.name}`);
