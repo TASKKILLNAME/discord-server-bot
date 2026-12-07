@@ -154,8 +154,8 @@ test('카테고리 권한 위에 추가 권한을 얹을 때 숨김은 유지되
   assert.equal(merged.get('user1').type, OverwriteType.Member);
 });
 
-test('미리보기 스크립트는 친구 대역 역할마다 구성 파일에 적힌 방만 열어준다', async () => {
-  const { buildPreview, loadLayout, EXAMPLE_LAYOUT, PUBLIC } = require('../scripts/preview-server');
+test('미리보기 스크립트는 공용·게임방을 전원 공개하고, 친구 대역 역할마다 초대된 단톡방만 열어준다', async () => {
+  const { buildPreview, loadLayout, EXAMPLE_LAYOUT, PUBLIC, PUBLIC_GAME } = require('../scripts/preview-server');
   const layout = loadLayout(EXAMPLE_LAYOUT);
   const { rooms: ROOMS, privateChannels: PRIVATE_CHANNELS, personas: PERSONAS } = layout;
   const guild = makeGuild();
@@ -180,6 +180,7 @@ test('미리보기 스크립트는 친구 대역 역할마다 구성 파일에 �
       assert.equal(canView(guild, `as:${p.name}`, ch), want, `${p.name} → ${pc.name}`);
     }
     assert.equal(canView(guild, `as:${p.name}`, byName(PUBLIC.name)), true);
+    assert.equal(seesRoom(guild, `as:${p.name}`, byName(PUBLIC_GAME.name)), true, `${p.name} → 공개 게임방`);
   }
   const emoji = /\p{Extended_Pictographic}/u;
   for (const c of guild.channels.cache.values()) {
