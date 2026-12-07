@@ -3,24 +3,14 @@ require('dotenv').config();
 const { Client, GatewayIntentBits } = require('discord.js');
 const { pool } = require('../src/db');
 const lolCrawler = require('../src/services/patchCrawler');
-const valorantCrawler = require('../src/services/valorantCrawler');
 const tftCrawler = require('../src/services/tftCrawler');
-const {
-  lol,
-  valorant,
-  tft,
-} = require('../src/services/unifiedPatchScheduler');
+const { lol, tft, isGameEnabled } = require('../src/services/unifiedPatchScheduler');
 
+// 꺼둔 게임(현재 TFT)은 미리보기에서도 뺀다.
 const PREVIEWS = [
-  { label: 'LoL', command: '/패치노트 최신', crawler: lolCrawler, sender: lol },
-  {
-    label: 'Valorant',
-    command: '/발로란트패치노트 최신',
-    crawler: valorantCrawler,
-    sender: valorant,
-  },
-  { label: 'TFT', command: '/tft패치노트 최신', crawler: tftCrawler, sender: tft },
-];
+  { key: 'lol', label: 'LoL', command: '/패치노트 최신', crawler: lolCrawler, sender: lol },
+  { key: 'tft', label: 'TFT', command: '/tft패치노트 최신', crawler: tftCrawler, sender: tft },
+].filter((preview) => isGameEnabled(preview.key));
 
 function requireEnvironment(name) {
   if (!process.env[name]) {
@@ -60,7 +50,7 @@ async function main() {
     const dm = await owner.createDM();
 
     await dm.send(
-      '🧪 **패치노트 실제 게시 형식 미리보기**\n' +
+      '**패치노트 실제 게시 형식 미리보기**\n' +
         '아래 내용은 각 `/최신` 명령이 채널에 보내는 것과 같은 embed + 원문 링크입니다.'
     );
 
@@ -70,8 +60,9 @@ async function main() {
       await preview.sender.sendPatchToChannel(dm, patchData);
     }
 
-    await dm.send('✅ LoL · Valorant · TFT 패치노트 미리보기 전송이 끝났습니다.');
-    console.log('BOT_OWNER_ID로 패치노트 DM 미리보기 3종을 전송했습니다.');
+    const labels = PREVIEWS.map((preview) => preview.label).join(' · ');
+    await dm.send(`${labels} 패치노트 미리보기 전송이 끝났습니다.`);
+    console.log(`BOT_OWNER_ID로 패치노트 DM 미리보기 ${PREVIEWS.length}종을 전송했습니다.`);
   } finally {
     client.destroy();
     await pool.end();

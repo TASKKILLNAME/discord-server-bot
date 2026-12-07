@@ -187,5 +187,14 @@ test('미리보기 스크립트는 친구 대역 역할마다 구성 파일에 �
     assert.doesNotMatch(c.name, emoji, `이모지 없는 이름: ${c.name}`);
   }
 
+  const pub = byName(PUBLIC.name);
+  const broadcastCh = guild.channels.cache.find((c) => c.parentId === pub.id && c.name === '방송알림');
+  assert.ok(broadcastCh, '공용 카테고리에 방송알림 채널이 생성된다');
+  assert.equal(
+    (broadcastCh.permissionOverwrites.cache.get(guild.roles.everyone.id)?.deny ?? 0n) & PermissionFlagsBits.SendMessages,
+    PermissionFlagsBits.SendMessages,
+    '방송알림 채널은 읽기 전용'
+  );
+
   assert.deepEqual(await buildPreview(guild, bot, layout), [], '재실행은 아무것도 안 만든다');
 });

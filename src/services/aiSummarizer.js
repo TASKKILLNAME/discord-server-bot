@@ -4,7 +4,11 @@ const { AI_MODEL } = require('../constants/aiModel');
 
 // 요약 실패 시 앞에 붙는 표식. 스케줄러가 이걸로 실패를 감지해
 // "AI가 요약했습니다" 문구 대신 실패 안내를 띄운다.
-const SUMMARY_FAILED_MARKER = '## ⚠️ AI 요약 실패';
+const SUMMARY_FAILED_MARKER = '## AI 요약 실패';
+
+// 카드 맨 아래 작은 글씨. 롤 카드는 챔피언·아이템·스킨만 싣는다.
+const PATCH_FOOTER = '시스템·모드·버그 수정은 원문에서';
+const TFT_FOOTER = 'AI 요약 · 정확한 수치는 원문을 확인하세요';
 
 const MAX_ATTEMPTS = 3;
 
@@ -80,7 +84,7 @@ async function summarizePatchNotes(patchData) {
 function getFallbackSummary(reason) {
   return (
     `${SUMMARY_FAILED_MARKER}\n\n` +
-    `AI 요약을 생성하지 못했습니다. 아래 **원문 보기** 링크를 확인해주세요.\n` +
+    `AI 요약을 생성하지 못했습니다. 원문을 확인해주세요.\n` +
     `사유: \`${reason}\``
   );
 }
@@ -93,14 +97,12 @@ function formatForDiscord(summary, patchData) {
   const fields = sectionFields(summary);
 
   return {
-    title: `📰 ${patchData.title}`,
+    title: patchData.title,
     url: patchData.url,
     fields,
     color: 0x1a78ae, // 롤 블루 컬러
     timestamp: new Date().toISOString(),
-    footer: {
-      text: '🤖 AI 요약 | 자세한 내용은 원문 확인',
-    },
+    footer: { text: PATCH_FOOTER },
   };
 }
 
@@ -178,44 +180,12 @@ function formatTftForDiscord(summary, patchData) {
   const fields = sectionFields(summary);
 
   return {
-    title: `🎮 ${patchData.title}`,
+    title: patchData.title,
     url: patchData.url,
     fields,
     color: 0xc89b3c, // TFT 골드 컬러
     timestamp: new Date().toISOString(),
-    footer: { text: '🤖 AI 요약 | 자세한 내용은 원문 확인' },
-  };
-}
-
-// ============================================
-// Valorant 패치노트 요약
-// ============================================
-
-async function summarizeValorantPatchNotes(patchData) {
-  const anthropic = getClient();
-  if (!anthropic) {
-    return getFallbackSummary('ANTHROPIC_API_KEY가 설정되지 않았습니다');
-  }
-
-  const prompt = buildSummaryPrompt('valorant', patchData);
-
-  try {
-    return await callClaude(anthropic, prompt, '발로란트');
-  } catch (err) {
-    return getFallbackSummary(`${err.status || 'network'} — ${err.message}`);
-  }
-}
-
-function formatValorantForDiscord(summary, patchData) {
-  const fields = sectionFields(summary);
-
-  return {
-    title: `🔫 ${patchData.title}`,
-    url: patchData.url,
-    fields,
-    color: 0xff4655, // 발로란트 레드 컬러
-    timestamp: new Date().toISOString(),
-    footer: { text: '🤖 AI 요약 | 자세한 내용은 원문 확인' },
+    footer: { text: TFT_FOOTER },
   };
 }
 
@@ -226,6 +196,4 @@ module.exports = {
   extractStructuredPatchData,
   summarizeTftPatchNotes,
   formatTftForDiscord,
-  summarizeValorantPatchNotes,
-  formatValorantForDiscord,
 };

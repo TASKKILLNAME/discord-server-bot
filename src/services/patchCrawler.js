@@ -90,6 +90,30 @@ async function getLatestPatchUrl() {
 }
 
 /**
+ * 패치 카드 맨 위 배너 (og:image). 라이엇 CDN 주소는 쿼리가 깨져 있는 경우가 있어
+ * (?accountingTag=LoL?w=…) 깨진 `?`를 `&`로 복구한 뒤 기존 쿼리를 유지하고 크기 옵션을 덮어쓴다.
+ * 없거나 이상하면 null → 배너 없이 게시.
+ */
+function bannerUrl(raw) {
+  if (!raw) return null;
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== 'https:') return null;
+    if (url.hostname === 'cmsassets.rgpub.io') {
+      const params = new URLSearchParams(url.search.slice(1).replace(/\?/g, '&'));
+      params.set('w', '1200');
+      params.set('h', '630');
+      params.set('fit', 'crop');
+      params.set('crop', 'center');
+      return `${url.origin}${url.pathname}?${params.toString()}`;
+    }
+    return url.toString();
+  } catch {
+    return null;
+  }
+}
+
+/**
  * 패치노트 상세 내용 크롤링
  */
 async function crawlPatchContent(url) {
@@ -103,6 +127,7 @@ async function crawlPatchContent(url) {
     });
 
     const $ = cheerio.load(html);
+    const image = bannerUrl($('meta[property="og:image"]').attr('content'));
     $('script, style, nav, footer').remove();
     $('h1, h2, h3, h4, p, li').prepend('\n');
 
@@ -147,7 +172,7 @@ async function crawlPatchContent(url) {
     // Preserve the article tail: skins, chromas and bug fixes often appear last.
     content = content.split('관련 글')[0].trim();
 
-    return { title, content, url };
+    return { title, content, url, image };
   } catch (err) {
     console.error('패치노트 크롤링 실패:', err.message);
     return null;
@@ -215,6 +240,7 @@ module.exports = {
   forceGetLatestPatch,
   getLatestPatchUrl,
   crawlPatchContent,
+  bannerUrl,
   loadLastPatch,
   saveLastPatch,
 };

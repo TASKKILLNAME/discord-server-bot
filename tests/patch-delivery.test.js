@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { loadWithMocks } = require('./helpers/load-with-mocks');
 
-function fixture() {
+function fixture({ build: customBuild } = {}) {
   const receipts = new Map();
   const locks = new Set();
   const messages = [];
@@ -49,10 +49,11 @@ function fixture() {
     async send(payload) {
       if (++attempts === failAt) throw new Error('Discord send failed');
       messages.push({ id: String(messages.length + 1), author: { id: 'bot' }, content: payload.content || '',
-        createdTimestamp: Date.now(), embeds: (payload.embeds || []).map(data => ({ toJSON: () => data })) });
+        createdTimestamp: Date.now(), embeds: (payload.embeds || []).map(data => ({ toJSON: () => data })),
+        components: (payload.components || []).map(data => ({ toJSON: () => structuredClone({ ...data, id: 99 }) })) });
     },
   };
-  const build = async () => [{ content: 'alert' }, { embeds: [{ title: 'summary', fields: [{ name: 'buff', value: 'short' }] }] }, { content: '📎 **원문 보기:** https://example.com/patch' }];
+  const build = customBuild || (async () => [{ content: 'alert' }, { embeds: [{ title: 'summary', fields: [{ name: 'buff', value: 'short' }] }] }, { content: '**원문 보기** https://example.com/patch' }]);
   return { service, channel, messages, receipts, build,
     setFailAt: value => failAt = value,
     setFailSave: () => failSave = true,
@@ -91,10 +92,13 @@ test('동시 요청은 DB advisory lock으로 한 번만 전송한다', async ()
   assert.equal(f.messages.length, 3);
 });
 test('기존 bot 원문 링크가 있으면 legacy 상태와 무관하게 재게시하지 않는다', async () => {
-  const f = fixture();
-  await f.channel.send({ content: '📎 **원문 보기:** https://example.com/patch/' });
-  await f.run();
-  assert.equal(f.messages.length, 1);
+  // 예전 접두어(📎 **원문 보기:**)와 지금 접두어(**원문 보기**) 모두 알아본다
+  for (const content of ['📎 **원문 보기:** https://example.com/patch/', '**원문 보기** https://example.com/patch/']) {
+    const f = fixture();
+    await f.channel.send({ content });
+    await f.run();
+    assert.equal(f.messages.length, 1, content);
+  }
 });
 test('다른 사용자가 올린 같은 URL은 bot 전송 기록으로 취급하지 않는다', async () => {
   const f = fixture();
@@ -126,4 +130,26 @@ test('Discord가 원문 링크에 자동 미리보기를 붙여도 마지막 메
   f.messages[2].embeds = [{ toJSON: () => ({ title: 'automatic link preview' }) }];
   await f.run();
   assert.equal(f.messages.length, 3);
+});
+
+test('V2 카드: Discord 성공 후 DB 저장 실패해도 글자·버튼 지문으로 찾아 중복 전송하지 않는다', async () => {
+  const { patchPayloads } = require('../src/services/patchLayout');
+  const patch = { title: '26.23', url: 'https://example.com/patch' };
+  const fields = [
+    { name: '챔피언 상향', value: '• **아리** — 증가' },
+    ...Array.from({ length: 20 }, (_, i) => ({ name: '챔피언 상향 (계속)', value: `• **항목${i}** — 증가` })),
+  ];
+  const cards = patchPayloads({ title: patch.title, url: patch.url, color: 1, fields, footer: { text: 'f' } }, patch, {});
+  assert.ok(cards.length >= 2);
+  const f = fixture({ build: async () => JSON.parse(JSON.stringify(cards)) });
+  f.setFailSave();
+  await assert.rejects(f.run(), /DB write/);
+  await f.run();
+  assert.equal(f.messages.length, cards.length);
+
+  // 버튼이 달린 카드가 이미 있으면(예: 기록 없이 게시된 경우) 처음부터 다시 올리지 않는다
+  const g = fixture({ build: async () => JSON.parse(JSON.stringify(cards)) });
+  await g.channel.send(cards.at(-1));
+  await g.run();
+  assert.equal(g.messages.length, 1);
 });

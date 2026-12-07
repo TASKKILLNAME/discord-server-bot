@@ -44,6 +44,7 @@ const PUBLIC = {
     { name: '공지', type: ChannelType.GuildText, readOnly: true },
     { name: '자유채팅', type: ChannelType.GuildText },
     { name: '패치노트', type: ChannelType.GuildText, readOnly: true },
+    { name: '방송알림', type: ChannelType.GuildText, readOnly: true, topic: 'LCK 등 방송 시작 알림' },
     { name: '자유 음성', type: ChannelType.GuildVoice },
   ],
 };
@@ -78,23 +79,27 @@ async function buildPreview(guild, botMember, layout = loadLayout()) {
   const { rooms: ROOMS, privateChannels: PRIVATE_CHANNELS, personas: PERSONAS } = layout;
   const log = [];
 
-  // 1) 공용 카테고리 (전원 공개)
+  // 1) 공용 카테고리 (전원 공개) — 이미 카테고리가 있어도 새로 추가된 공용 채널은 채워 넣는다
   let publicCat = findCategory(guild, PUBLIC.name);
   if (!publicCat) {
-    const cat = await guild.channels.create({ name: PUBLIC.name, type: ChannelType.GuildCategory, reason: '개편 미리보기' });
-    publicCat = cat;
-    for (const ch of PUBLIC.channels) {
+    publicCat = await guild.channels.create({ name: PUBLIC.name, type: ChannelType.GuildCategory, reason: '개편 미리보기' });
+    log.push(`🆕 ${PUBLIC.name}`);
+  }
+  for (const ch of PUBLIC.channels) {
+    const exists = guild.channels.cache.find((c) => c.parentId === publicCat.id && c.type === ch.type && c.name === ch.name);
+    if (!exists) {
       await guild.channels.create({
         name: ch.name,
         type: ch.type,
-        parent: cat.id,
+        parent: publicCat.id,
+        topic: ch.topic,
         permissionOverwrites: ch.readOnly
           ? [{ id: guild.roles.everyone.id, type: OverwriteType.Role, deny: [PermissionFlagsBits.SendMessages] }]
           : undefined,
         reason: '개편 미리보기',
       });
+      log.push(`🆕 ${PUBLIC.name} › ${ch.name}`);
     }
-    log.push(`🆕 ${PUBLIC.name}`);
   }
 
   // 2) 단톡방 — 실서버와 같은 createRoom 사용

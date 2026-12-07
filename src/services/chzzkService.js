@@ -2,7 +2,7 @@ const axios = require('axios');
 const cron = require('node-cron');
 const fs = require('fs');
 const path = require('path');
-const { EmbedBuilder } = require('discord.js');
+const { linkCard, chzzkImage, unixSeconds } = require('../utils/cardLayout');
 
 const LCK_CHANNELS_FILE = path.join(__dirname, '../../data/lckChannels.json');
 const LAST_MATCH_FILE = path.join(__dirname, '../../data/lastLckMatch.json');
@@ -189,45 +189,28 @@ function parseTeams(title) {
 // 📣 LCK 알림 전송
 // ============================================
 
-async function sendLckNotification(channel, liveData, teams, chzzkChannelId) {
-  const embed = new EmbedBuilder()
-    .setTitle('🏆 LCK 경기가 시작되었습니다!')
-    .setColor(0x003087) // LCK 블루
-    .setTimestamp()
-    .setFooter({ text: '🎮 치지직(Chzzk) LCK 알림' });
-
-  if (teams && teams.length === 2) {
-    embed.setDescription(`## ⚔️  ${teams[0]}  **vs**  ${teams[1]}`);
-    embed.addFields({
-      name: '📺 방송 제목',
-      value: liveData.liveTitle || '제목 없음',
-    });
-  } else {
-    embed.setDescription(`**${liveData.liveTitle || 'LCK 경기'}**`);
-  }
-
-  embed.addFields(
-    {
-      name: '👥 시청자',
-      value: liveData.concurrentUserCount.toLocaleString('ko-KR') + '명',
-      inline: true,
-    },
-    {
-      name: '📡 채널',
-      value: liveData.channelName || 'LCK',
-      inline: true,
-    }
-  );
-
-  if (liveData.liveImageUrl) {
-    embed.setImage(liveData.liveImageUrl);
-  }
-
+function lckMessage(liveData, teams, chzzkChannelId) {
   const liveUrl = `https://chzzk.naver.com/live/${chzzkChannelId}`;
-  await channel.send({
-    content: `🔴 **LCK 경기 시작!** 지금 바로 시청하세요 → ${liveUrl}`,
-    embeds: [embed],
+  const matchup = teams && teams.length === 2;
+  return linkCard({
+    accent: 0x00ffa3, // 치지직 네온 민트
+    eyebrow: '● LIVE  ·  CHZZK  ·  LCK 경기 시작',
+    heading: matchup
+      ? `# ${teams[0]}  vs  ${teams[1]}`
+      : `## ${liveData.liveTitle || 'LCK 경기'}`,
+    subheading: matchup && liveData.liveTitle ? liveData.liveTitle : null,
+    image: chzzkImage(liveData.liveImageUrl),
+    meta: [
+      `**${(liveData.concurrentUserCount || 0).toLocaleString('ko-KR')}명** 시청 중`,
+      liveData.channelName || 'LCK',
+    ],
+    submeta: `<t:${unixSeconds(new Date())}:t> 방송 감지`,
+    button: { label: '치지직에서 보기', url: liveUrl },
   });
+}
+
+async function sendLckNotification(channel, liveData, teams, chzzkChannelId) {
+  await channel.send(lckMessage(liveData, teams, chzzkChannelId));
 }
 
 // ============================================
@@ -349,6 +332,7 @@ function stopLckScheduler() {
 }
 
 module.exports = {
+  lckMessage,
   startLckScheduler,
   stopLckScheduler,
   checkLckLive,

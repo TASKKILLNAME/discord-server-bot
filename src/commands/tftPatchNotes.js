@@ -4,11 +4,13 @@ const {
   EmbedBuilder,
   ChannelType,
 } = require('discord.js');
-const { tft } = require('../services/unifiedPatchScheduler');
+const { tft, isGameEnabled } = require('../services/unifiedPatchScheduler');
 const { forceGetLatestPatch, loadLastPatch } = tft;
 const { sendPatchToChannel, setPatchChannel, removePatchChannel, getPatchChannel } = tft;
 
 module.exports = {
+  // TFT 패치 알림은 당분간 쉰다 (unifiedPatchScheduler 의 enabled 참고). 꺼져 있으면 명령도 등록하지 않는다.
+  disabled: !isGameEnabled('tft'),
   data: new SlashCommandBuilder()
     .setName('tft패치노트')
     .setDescription('TFT(전략적 팀 전투) 패치노트 관련 명령어')

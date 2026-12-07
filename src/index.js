@@ -84,10 +84,6 @@ const {
   stopUnifiedPatchScheduler,
 } = require('./services/unifiedPatchScheduler');
 const { startLckScheduler, stopLckScheduler } = require('./services/chzzkService');
-const {
-  startProjectMoonScheduler,
-  stopProjectMoonScheduler,
-} = require('./services/projectMoonService');
 const { startEventScheduler, stopEventScheduler } = require('./services/eventService');
 const { startDashboard } = require('../dashboard/server');
 const { handleMemberJoin, handleRetiredGameSelect } = require('./services/welcomeService');
@@ -128,7 +124,7 @@ const commandFiles = fs
 
 for (const file of commandFiles) {
   const command = require(path.join(commandsPath, file));
-  if ('data' in command && 'execute' in command) {
+  if ('data' in command && 'execute' in command && !command.disabled) {
     client.commands.set(command.data.name, command);
     console.log(`📝 명령어 로드: ${command.data.name}`);
   }
@@ -150,14 +146,11 @@ client.once(Events.ClientReady, async (c) => {
     // 상태 메시지 설정
     client.user.setActivity('/도움말 로 명령어 확인', { type: 3 }); // WATCHING
 
-    // 통합 패치노트 자동 체크 스케줄러 시작 (롤/발로란트/TFT)
+    // 패치노트 자동 체크 스케줄러 시작 (현재 롤만)
     await startUnifiedPatchScheduler(client);
 
     // 치지직 LCK 경기 시작 알림 스케줄러 시작
     await startLckScheduler(client);
-
-    // Project Moon 유튜브/치지직 알림 스케줄러 시작
-    await startProjectMoonScheduler(client);
 
     // 이벤트 알림 스케줄러 시작
     startEventScheduler(client);
@@ -205,6 +198,12 @@ client.on(Events.InteractionCreate, async (interaction) => {
   // ── Modal Submit 처리 ──
   if (interaction.isModalSubmit()) {
     try {
+      // 📢 공지 작성 모달 → 미리보기
+      if (interaction.customId.startsWith('notice_modal:')) {
+        await client.commands.get('공지').handleModal(interaction);
+        return;
+      }
+
       // 전적 검색 모달 (우클릭 → 미등록 유저)
       if (interaction.customId.startsWith('lol_search_modal_')) {
         const targetUserId = interaction.customId.replace('lol_search_modal_', '');
@@ -216,44 +215,6 @@ client.on(Events.InteractionCreate, async (interaction) => {
         if (contextMenuCmd?.searchDirect) {
           await contextMenuCmd.searchDirect(interaction, gameName, tagLine, targetUser);
         }
-      }
-
-      // 림버스 진척도 모달
-      if (interaction.customId === 'limbus_profile_modal') {
-        const chapterRaw = interaction.fields.getTextInputValue('story_chapter');
-        const mirrorRaw = interaction.fields.getTextInputValue('mirror_floor');
-        const countsRaw = interaction.fields.getTextInputValue('counts');
-        const mainRaw = interaction.fields.getTextInputValue('main_info');
-        const note = interaction.fields.getTextInputValue('note') || null;
-
-        const storyChapter = parseInt(chapterRaw) || null;
-        const mirrorFloor = parseInt(mirrorRaw) || null;
-
-        let identityCount = null, egoCount = null, level = null;
-        if (countsRaw) {
-          const parts = countsRaw.split('/').map(s => parseInt(s.trim()));
-          identityCount = parts[0] || null;
-          egoCount = parts[1] || null;
-          level = parts[2] || null;
-        }
-
-        let mainSinner = null, mainIdentity = null;
-        if (mainRaw) {
-          const parts = mainRaw.split('/').map(s => s.trim());
-          mainSinner = parts[0] || null;
-          mainIdentity = parts[1] || null;
-        }
-
-        const { upsertProfile } = require('./services/limbusService');
-        await upsertProfile(interaction.guild.id, interaction.user.id, {
-          storyChapter, mirrorFloor, identityCount, egoCount, level,
-          mainSinner, mainIdentity, note, screenshotUrl: null,
-        });
-
-        await interaction.reply({
-          content: '✅ 림버스 진척도가 저장되었습니다! `/림버스 조회`로 확인해보세요.',
-          ephemeral: true,
-        });
       }
 
       // 빠른 이벤트 모달
@@ -380,6 +341,21 @@ client.on(Events.InteractionCreate, async (interaction) => {
   // 버튼 처리 (서버 구성 확인/취소 + 이벤트)
   if (interaction.isButton()) {
 
+    // 📢 공지 미리보기 게시/취소 버튼
+    if (interaction.customId.startsWith('notice_post:') || interaction.customId.startsWith('notice_cancel:')) {
+      try {
+        await client.commands.get('공지').handleButton(interaction);
+      } catch (error) {
+        console.error('공지 버튼 오류:', error);
+        const msg = { content: '❌ 공지 게시 중 오류가 발생했습니다.', ephemeral: true };
+        const sendErr = interaction.replied || interaction.deferred
+          ? interaction.followUp(msg)
+          : interaction.reply(msg);
+        await sendErr.catch((replyErr) => console.error('공지 버튼 오류 응답 실패:', replyErr.message));
+      }
+      return;
+    }
+
     // 이벤트 참가/목록 버튼
     if (interaction.customId.startsWith('event_')) {
       const eventCommand = client.commands.get('이벤트');
@@ -504,7 +480,6 @@ async function shutdown(reason, exitCode = 0) {
     if (stopRequestTimer) clearInterval(stopRequestTimer);
     stopUnifiedPatchScheduler();
     stopLckScheduler();
-    stopProjectMoonScheduler();
     stopEventScheduler();
     stopLolTracker();
     stopTracker();
