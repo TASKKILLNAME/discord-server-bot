@@ -3,6 +3,7 @@ const {
   EmbedBuilder,
   PermissionFlagsBits,
   ChannelType,
+  InteractionContextType,
 } = require('discord.js');
 const { LEGACY_GAME_ROLE_IDS, LEGACY_LEADER_ROLE_NAMES } = require('../constants/serverLayout');
 const {
@@ -12,14 +13,25 @@ const {
   alwaysVisibleMembers,
   createRoom,
   adoptChannel,
+  legacyRoleAccess,
   inviteToRoom,
   removeFromRoom,
 } = require('../services/privateRoomService');
 
 const REASON = '단톡방 관리';
 
-function mentions(ids) {
-  return ids.length ? ids.map((id) => `<@${id}>`).join(' ') : '없음';
+/** 멘션 목록. 길면 잘라서 "외 N명" — 디스코드 메시지/필드 길이 제한을 넘지 않게. */
+function mentions(ids, maxLength = 900) {
+  if (!ids.length) return '없음';
+  let out = '';
+  let shown = 0;
+  for (const id of ids) {
+    const next = `${out ? ' ' : ''}<@${id}>`;
+    if (out.length + next.length > maxLength) break;
+    out += next;
+    shown++;
+  }
+  return shown < ids.length ? `${out} 외 ${ids.length - shown}명` : out;
 }
 
 function legacyRoles(guild) {
@@ -42,6 +54,7 @@ module.exports = {
     .setName('단톡방')
     .setDescription('초대한 사람만 보이는 방을 관리합니다 (서버장 전용)')
     .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+    .setContexts(InteractionContextType.Guild)
     .addSubcommand((sub) =>
       sub
         .setName('만들기')
@@ -92,6 +105,9 @@ module.exports = {
     ),
 
   async execute(interaction) {
+    if (!interaction.guild) {
+      return interaction.reply({ content: '❌ 서버 안에서만 쓸 수 있어요.', ephemeral: true });
+    }
     if (interaction.user.id !== interaction.guild.ownerId) {
       return interaction.reply({ content: '❌ 서버장만 쓸 수 있어요.', ephemeral: true });
     }
@@ -117,7 +133,7 @@ module.exports = {
   requireRoom(interaction) {
     const room = interaction.options.getChannel('방');
     if (!isPrivateRoom(interaction.guild, room)) {
-      return { error: `❌ **${room.name}**은(는) 단톡방이 아니에요. 전원에게 공개된 카테고리예요.\n\`/단톡방 가져오기\`로 먼저 바꿔주세요.` };
+      return { error: `❌ **${room.name}**은(는) 아직 단톡방이 아니에요 (전원 공개이거나 역할로 보는 카테고리).\n\`/단톡방 가져오기\`로 먼저 바꿔주세요.` };
     }
     return { room };
   },
@@ -148,11 +164,21 @@ module.exports = {
       return interaction.editReply(`ℹ️ **${channel.name}**은(는) 이미 단톡방이에요.`);
     }
     await guild.members.fetch().catch(() => {}); // 역할 멤버를 정확히 옮기기 위해
-    const result = await adoptChannel(guild, channel, {
-      name: interaction.options.getString('이름'),
-      botMember: guild.members.me,
-      reason: REASON,
-    });
+    let result;
+    try {
+      result = await adoptChannel(guild, channel, {
+        name: interaction.options.getString('이름'),
+        botMember: guild.members.me,
+        reason: REASON,
+      });
+    } catch (err) {
+      if (err.code !== 'MIXED_ACCESS') throw err;
+      return interaction.editReply(
+        `❌ **${channel.name}** 안 채널마다 볼 수 있는 사람이 달라서 한 방으로 합치면 못 보던 채널이 열려요.\n` +
+        `다른 채널: ${err.channels.map((n) => `\`${n}\``).join(', ')}\n` +
+        '카테고리 대신 **채널을 하나씩** 가져와주세요.'
+      );
+    }
 
     const lines = [`✅ **${result.category.name}** 단톡방으로 바꿨어요. 대화 기록은 그대로예요.`];
     if (result.wasPublic) {
@@ -173,6 +199,9 @@ module.exports = {
     const user = interaction.options.getUser('유저');
     const role = interaction.options.getRole('역할');
     if (!user && !role) return interaction.editReply('❌ `유저`나 `역할` 중 하나는 골라주세요.');
+    if (role && (role.id === guild.roles.everyone.id || role.managed)) {
+      return interaction.editReply('❌ @everyone 이나 봇 역할로는 초대할 수 없어요. 친구 역할이나 유저를 골라주세요.');
+    }
 
     const targets = new Map();
     if (user) {
@@ -196,12 +225,15 @@ module.exports = {
     if (error) return interaction.editReply(error);
     const guild = interaction.guild;
     const user = interaction.options.getUser('유저');
+    // 이미 서버를 나간 사람도 남은 권한은 지울 수 있어야 한다 (재입장 시 바로 보이지 않게)
     const member = await guild.members.fetch(user.id).catch(() => null);
-    if (!member) return interaction.editReply('❌ 서버에 없는 사람이에요.');
 
-    const { disconnected } = await removeFromRoom(guild, room, member, REASON);
-    const lines = [`✅ ${member}님을 **${room.name}**에서 내보냈어요.${disconnected ? ' (음성 연결도 끊었어요)' : ''}`];
-    if (alwaysVisibleMembers(guild).some((m) => m.id === member.id)) {
+    const { removed, disconnected } = await removeFromRoom(guild, room, user.id, member, REASON);
+    if (!removed) {
+      return interaction.editReply(`ℹ️ <@${user.id}>님은 **${room.name}**에 초대돼 있지 않아요.`);
+    }
+    const lines = [`✅ <@${user.id}>님을 **${room.name}**에서 내보냈어요.${disconnected ? ' (음성 연결도 끊었어요)' : ''}`];
+    if (member && alwaysVisibleMembers(guild).some((m) => m.id === member.id)) {
       lines.push('⚠️ 이 사람은 관리자(또는 서버장)라 내보내도 방이 계속 보여요.');
     }
     await interaction.editReply(lines.join('\n'));
@@ -219,8 +251,8 @@ module.exports = {
         new EmbedBuilder()
           .setTitle(`👥 ${room.name}`)
           .addFields(
-            { name: `초대된 멤버 (${ids.length}명)`, value: mentions(ids).slice(0, 1024) },
-            { name: '관리자라 항상 보이는 사람', value: mentions(admins.map((m) => m.id)).slice(0, 1024) }
+            { name: `초대된 멤버 (${ids.length}명)`, value: mentions(ids) },
+            { name: '관리자라 항상 보이는 사람', value: mentions(admins.map((m) => m.id)) }
           )
           .setColor(0x5865f2),
       ],
@@ -239,15 +271,14 @@ module.exports = {
           ? rooms
             .map((r) => {
               const ids = invitedMemberIds(r, guild.members.me?.id);
-              return `**${r.name}** (${ids.length}명)\n${mentions(ids)}`;
+              return `**${r.name}** (${ids.length}명)\n${mentions(ids, Math.floor(3500 / rooms.length))}`;
             })
             .join('\n\n')
-            .slice(0, 4000)
           : '아직 단톡방이 없어요. `/단톡방 만들기`나 `/단톡방 가져오기`로 시작하세요.'
       )
       .addFields({
         name: '👑 관리자라 모든 방이 보이는 사람',
-        value: mentions(admins.map((m) => m.id)).slice(0, 1024),
+        value: mentions(admins.map((m) => m.id)),
       })
       .setColor(0x5865f2);
     await interaction.editReply({ embeds: [embed] });
@@ -257,9 +288,19 @@ module.exports = {
     if (!interaction.options.getBoolean('확인')) {
       return interaction.editReply('취소했어요. 삭제하려면 `확인: True`로 실행하세요.');
     }
+    const roles = legacyRoles(interaction.guild);
+    // 아직 역할로 채널을 보는 곳이 남아 있으면 지우지 않는다 — 지우는 순간 멤버가 접근을 잃는다
+    const stillUsed = legacyRoleAccess(interaction.guild, roles);
+    if (stillUsed.length) {
+      return interaction.editReply(
+        '❌ 아직 예전 역할로 보는 채널이 있어서 지우지 않았어요. 남길 방은 `/단톡방 가져오기`로 옮기고, 필요 없는 방은 먼저 지워주세요.\n' +
+        stillUsed.map(({ role, channels }) => `• \`${role.name}\` → ${channels.map((n) => `\`${n}\``).join(', ')}`)
+          .join('\n').slice(0, 1700)
+      );
+    }
     const done = [];
     const failed = [];
-    for (const role of legacyRoles(interaction.guild)) {
+    for (const role of roles) {
       try {
         await role.delete('서버 개편 — 예전 게임/방장 역할 정리');
         done.push(role.name);

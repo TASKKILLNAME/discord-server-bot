@@ -256,6 +256,48 @@ function mergeOverwrites(parent, extra) {
 }
 
 /**
+ * 임시 방 잠금.
+ * @everyone 의 Connect 만 막으면, 단톡방 멤버 개인 허용과 방장 역할 허용이 그보다 우선해서 잠금이 안 걸린다.
+ * 그래서 방 주인·봇·지금 방 안에 있는 사람을 빼고 Connect 허용 overwrite 를 전부 거부로 바꾸고,
+ * 바꾼 대상을 기억했다가 공개할 때 되돌린다. ViewChannel 은 건드리지 않는다 (방 목록엔 그대로 보임).
+ */
+async function lockTempChannel(channel, botId) {
+  const state = activeTempChannels.get(channel.id);
+  const everyoneId = channel.guild.roles.everyone.id;
+  const locked = new Set(state?.lockedIds ?? []);
+
+  await channel.permissionOverwrites.edit(everyoneId, { Connect: false }, { type: OverwriteType.Role });
+  for (const ow of [...channel.permissionOverwrites.cache.values()]) {
+    if (ow.id === everyoneId || ow.id === state?.ownerId || ow.id === botId) continue;
+    if (channel.members?.has(ow.id)) continue;
+    if (!new PermissionsBitField(ow.allow).has(PermissionFlagsBits.Connect)) continue;
+    await channel.permissionOverwrites.edit(ow.id, { Connect: false }, { type: ow.type });
+    locked.add(ow.id);
+  }
+  if (state) state.lockedIds = [...locked];
+  return [...locked];
+}
+
+/** 잠금 해제 — 잠금 때 막은 대상만 다시 허용한다 (방장이 추방한 사람은 그대로). */
+async function unlockTempChannel(channel) {
+  const state = activeTempChannels.get(channel.id);
+  const everyoneId = channel.guild.roles.everyone.id;
+  await channel.permissionOverwrites.edit(everyoneId, { Connect: null }, { type: OverwriteType.Role });
+  for (const id of state?.lockedIds ?? []) {
+    const ow = channel.permissionOverwrites.cache.get(id);
+    if (!ow) continue;
+    await channel.permissionOverwrites.edit(id, { Connect: true }, { type: ow.type });
+  }
+  if (state) state.lockedIds = [];
+}
+
+/** 방장이 직접 초대/추방한 사람은 잠금 해제 시 되돌리지 않는다. */
+function forgetLocked(channelId, id) {
+  const state = activeTempChannels.get(channelId);
+  if (state?.lockedIds) state.lockedIds = state.lockedIds.filter((x) => x !== id);
+}
+
+/**
  * 빈 임시 채널 삭제
  */
 async function deleteTempChannel(channel) {
@@ -328,5 +370,8 @@ module.exports = {
   findExistingRoom,
   cleanupTempChannels,
   mergeOverwrites,
+  lockTempChannel,
+  unlockTempChannel,
+  forgetLocked,
   TRIGGER_NAME,
 };

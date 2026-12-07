@@ -2,13 +2,18 @@ const {
   SlashCommandBuilder,
   EmbedBuilder,
   PermissionFlagsBits,
+  OverwriteType,
 } = require('discord.js');
 const {
   isRoomOwner,
   isTempChannel,
   findExistingRoom,
   isStaff,
+  lockTempChannel,
+  unlockTempChannel,
+  forgetLocked,
 } = require('../services/tempVoiceService');
+const { isPrivateRoom, invitedMemberIds } = require('../services/privateRoomService');
 
 module.exports = {
   data: new SlashCommandBuilder()
@@ -115,9 +120,7 @@ module.exports = {
   },
 
   async lock(interaction, channel) {
-    await channel.permissionOverwrites.edit(interaction.guild.roles.everyone, {
-      Connect: false,
-    });
+    await lockTempChannel(channel, interaction.guild.members.me?.id);
     await interaction.reply({
       content: '🔒 방이 잠겼어요! `/방설정 초대`로 유저를 초대할 수 있어요.',
       ephemeral: true,
@@ -125,9 +128,7 @@ module.exports = {
   },
 
   async unlock(interaction, channel) {
-    await channel.permissionOverwrites.edit(interaction.guild.roles.everyone, {
-      Connect: null, // 카테고리 권한 상속
-    });
+    await unlockTempChannel(channel);
     await interaction.reply({
       content: '🔓 방이 공개됐어요!',
       ephemeral: true,
@@ -136,10 +137,29 @@ module.exports = {
 
   async invite(interaction, channel) {
     const target = interaction.options.getUser('유저');
+    const guild = interaction.guild;
+
+    // 단톡방 안의 임시 방이면, 그 단톡방에 초대된 사람(또는 원래 다 보이는 서버장·관리자)만 부를 수 있다.
+    // 아니면 ViewChannel 을 주는 순간 외부인에게 비밀 방이 노출된다.
+    if (channel.parent && isPrivateRoom(guild, channel.parent)) {
+      const targetMember = await guild.members.fetch(target.id).catch(() => null);
+      const allowed =
+        invitedMemberIds(channel.parent, guild.members.me?.id).includes(target.id) ||
+        target.id === guild.ownerId ||
+        Boolean(targetMember?.permissions?.has(PermissionFlagsBits.Administrator));
+      if (!allowed) {
+        return interaction.reply({
+          content: `❌ **${target.username}**님은 이 단톡방 멤버가 아니라서 초대할 수 없어요.`,
+          ephemeral: true,
+        });
+      }
+    }
+
     await channel.permissionOverwrites.edit(target.id, {
       Connect: true,
       ViewChannel: true,
-    });
+    }, { type: OverwriteType.Member });
+    forgetLocked(channel.id, target.id);
     await interaction.reply({
       content: `✅ **${target.username}**님을 초대했어요! 이제 입장할 수 있어요.`,
       ephemeral: true,
@@ -167,7 +187,8 @@ module.exports = {
     }
     await channel.permissionOverwrites.edit(target.id, {
       Connect: false,
-    });
+    }, { type: OverwriteType.Member });
+    forgetLocked(channel.id, target.id);
     await interaction.reply({
       content: `✅ **${target.username}**님을 방에서 내보냈어요.`,
       ephemeral: true,
