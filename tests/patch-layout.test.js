@@ -7,6 +7,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const Module = require('node:module');
 const { createRequire } = require('node:module');
+const { texts, buttons } = require('./helpers/v2');
 
 const PROJECT_ROOT = path.resolve(__dirname, '..');
 
@@ -130,53 +131,6 @@ function loadAiSummarizerWithoutApiKey() {
   });
 }
 
-class FakeEmbedBuilder {
-  toJSON() { return this.data; }
-  constructor() {
-    this.data = { fields: [] };
-  }
-
-  setTitle(value) {
-    this.data.title = value;
-    return this;
-  }
-
-  setDescription(value) {
-    this.data.description = value;
-    return this;
-  }
-
-  setURL(value) {
-    this.data.url = value;
-    return this;
-  }
-
-  setColor(value) {
-    this.data.color = value;
-    return this;
-  }
-
-  setTimestamp() {
-    this.data.timestamp = true;
-    return this;
-  }
-
-  setFooter(value) {
-    this.data.footer = value;
-    return this;
-  }
-
-  setThumbnail(value) {
-    this.data.thumbnail = { url: value };
-    return this;
-  }
-
-  addFields(...fields) {
-    this.data.fields.push(...fields);
-    return this;
-  }
-}
-
 function createSchedulerHarness({ summary, embedData, startupLastUrls = {} }) {
   const patchData = {
     title: '25.18 패치노트',
@@ -186,7 +140,7 @@ function createSchedulerHarness({ summary, embedData, startupLastUrls = {} }) {
   const sent = [];
   const startupSaves = [];
   const delivered = new Set();
-  for (const game of ['lol', 'valorant', 'tft']) {
+  for (const game of ['lol', 'tft']) {
     if (!startupLastUrls[game]) delivered.add(`https://example.invalid/${game}/current`);
   }
   let scheduledCallback = null;
@@ -226,7 +180,6 @@ function createSchedulerHarness({ summary, embedData, startupLastUrls = {} }) {
   });
 
   const lolCrawler = makeCrawler('lol', true);
-  const valorantCrawler = makeCrawler('valorant', false);
   const tftCrawler = makeCrawler('tft', false);
 
   const scheduler = loadModule('src/services/unifiedPatchScheduler.js', {
@@ -235,7 +188,7 @@ function createSchedulerHarness({ summary, embedData, startupLastUrls = {} }) {
       async deliverPatch(game, channel, url, build) {
         if (delivered.has(url)) return true;
         for (const payload of await build()) {
-          await channel.send(payload.content || { embeds: payload.embeds.map(data => ({ data })) });
+          await channel.send(payload);
         }
         delivered.add(url);
         return true;
@@ -247,7 +200,6 @@ function createSchedulerHarness({ summary, embedData, startupLastUrls = {} }) {
         return { stop() {} };
       },
     },
-    'discord.js': { EmbedBuilder: FakeEmbedBuilder },
     '../db': {
       pool: {
         async query(sql, params) {
@@ -262,10 +214,9 @@ function createSchedulerHarness({ summary, embedData, startupLastUrls = {} }) {
       },
     },
     './patchCrawler': lolCrawler,
-    './valorantCrawler': valorantCrawler,
     './tftCrawler': tftCrawler,
     './aiSummarizer': {
-      SUMMARY_FAILED_MARKER: '## ⚠️ AI 요약 실패',
+      SUMMARY_FAILED_MARKER: '## AI 요약 실패',
       async summarizePatchNotes() {
         return summary;
       },
@@ -280,12 +231,6 @@ function createSchedulerHarness({ summary, embedData, startupLastUrls = {} }) {
       },
       formatTftForDiscord() {
         throw new Error('TFT formatter는 호출되면 안 됩니다.');
-      },
-      async summarizeValorantPatchNotes() {
-        throw new Error('Valorant 요약은 호출되면 안 됩니다.');
-      },
-      formatValorantForDiscord() {
-        throw new Error('Valorant formatter는 호출되면 안 됩니다.');
       },
     },
   });
@@ -305,27 +250,33 @@ function createSchedulerHarness({ summary, embedData, startupLastUrls = {} }) {
     sent,
     startupSaves,
     patchData,
+    calls,
     getScheduledCallback: () => scheduledCallback,
   };
 }
 
 test('시작 시 봇이 꺼진 사이 올라온 패치를 전송한다', async () => {
   const harness = createSchedulerHarness({
-    summary: '## 📋 패치 요약\n정상 요약',
+    summary: '## 패치 요약\n정상 요약',
     embedData: {
-      title: '📰 25.18 패치노트',
+      title: '25.18 패치노트',
       url: 'https://example.invalid/patch-25-18',
       color: 0x1a78ae,
       footer: { text: 'offline test' },
-      fields: [{ name: '📋 패치 요약', value: '정상 요약' }],
+      fields: [{ name: '패치 요약', value: '정상 요약' }],
     },
     startupLastUrls: { lol: 'https://example.invalid/lol/previous' },
   });
 
   await harness.scheduler.startUnifiedPatchScheduler(harness.client);
 
-  assert.equal(harness.sent.length, 3);
+  // 카드 한 장 (원문은 카드 안 버튼)
+  assert.equal(harness.sent.length, 1);
   assert.deepEqual(harness.startupSaves, []);
+  // TFT 는 당분간 꺼져 있으므로 크롤링조차 하지 않는다
+  assert.equal(harness.calls.tft, undefined);
+  await harness.getScheduledCallback()();
+  assert.equal(harness.calls.tft, undefined);
 
   harness.scheduler.stopUnifiedPatchScheduler();
 });
@@ -399,7 +350,7 @@ test('현재 결함 재현: trailing slash만 달라도 이미 처리한 URL을 
   assert.equal(calls.insert, 1);
 });
 
-test('AI key가 없으면 LoL/TFT/Valorant 모두 원문 대신 명시적 실패 요약을 만든다', async () => {
+test('AI key가 없으면 LoL/TFT 모두 원문 대신 명시적 실패 요약을 만든다', async () => {
   const originalApiKey = process.env.ANTHROPIC_API_KEY;
   delete process.env.ANTHROPIC_API_KEY;
 
@@ -414,14 +365,13 @@ test('AI key가 없으면 LoL/TFT/Valorant 모두 원문 대신 명시적 실패
     const summarizeFunctions = [
       ai.summarizePatchNotes,
       ai.summarizeTftPatchNotes,
-      ai.summarizeValorantPatchNotes,
     ];
 
     for (const summarize of summarizeFunctions) {
       const summary = await summarize(patchData);
       assert.ok(summary.startsWith(ai.SUMMARY_FAILED_MARKER));
       assert.doesNotMatch(summary, new RegExp(rawMarker));
-      assert.match(summary, /원문 보기/);
+      assert.match(summary, /원문/);
     }
   } finally {
     if (originalApiKey === undefined) delete process.env.ANTHROPIC_API_KEY;
@@ -443,15 +393,15 @@ test('정상 요약은 게임별 formatter에서 section field 레이아웃으�
   const formatters = [
     ai.formatForDiscord,
     ai.formatTftForDiscord,
-    ai.formatValorantForDiscord,
   ];
 
   for (const format of formatters) {
     const result = format(summary, patchData);
     assert.equal(result.fields.length, 2);
-    assert.equal(result.fields[0].name, '📋 패치 요약');
+    // AI 가 제목에 이모지를 붙여도 섹션 이름은 글자만 남긴다
+    assert.equal(result.fields[0].name, '패치 요약');
     assert.equal(result.fields[0].value, '핵심 변경 한 줄\n두 번째 핵심 변경');
-    assert.equal(result.fields[1].name, '🔺 버프 (상향)');
+    assert.equal(result.fields[1].name, '버프 (상향)');
     assert.match(result.fields[1].value, /아리/);
   }
 });
@@ -464,7 +414,6 @@ test('긴 section은 내용 손실 없이 여러 field로 나뉜다', () => {
   for (const format of [
     ai.formatForDiscord,
     ai.formatTftForDiscord,
-    ai.formatValorantForDiscord,
   ]) {
     const fields = format(summary, patchData).fields;
     assert.equal(fields.length, 2);
@@ -481,10 +430,9 @@ test('AI가 header 없이 응답해도 요약 본문을 보존한다', () => {
   for (const format of [
     ai.formatForDiscord,
     ai.formatTftForDiscord,
-    ai.formatValorantForDiscord,
   ]) {
     const result = format(rawResponse, patchData);
-    assert.equal(result.fields[0].name, '📋 패치 요약');
+    assert.equal(result.fields[0].name, '패치 요약');
     assert.equal(result.fields[0].value, rawResponse);
   }
 });
@@ -501,7 +449,6 @@ test('현재 결함 재현: AI가 원문을 section에 넣으면 1~2줄 요약 �
   for (const format of [
     ai.formatForDiscord,
     ai.formatTftForDiscord,
-    ai.formatValorantForDiscord,
   ]) {
     const field = format(summary, patchData).fields[0];
     assert.equal(field.value.split('\n').length, 12);
@@ -509,11 +456,11 @@ test('현재 결함 재현: AI가 원문을 section에 넣으면 1~2줄 요약 �
   }
 });
 
-test('scheduler는 AI 실패 시 성공 문구 대신 실패 alert, 실패 field, 원문 링크를 순서대로 보낸다', async () => {
+test('scheduler는 AI 실패 시 카드 한 장에 실패 안내와 원문 버튼만 보낸다', async () => {
   const summary = [
-    '## ⚠️ AI 요약 실패',
+    '## AI 요약 실패',
     '',
-    'AI 요약을 생성하지 못했습니다. 아래 **원문 보기** 링크를 확인해주세요.',
+    'AI 요약을 생성하지 못했습니다. 원문을 확인해주세요.',
     '사유: `offline test`',
   ].join('\n');
   const ai = loadAiSummarizerWithoutApiKey();
@@ -533,27 +480,24 @@ test('scheduler는 AI 실패 시 성공 문구 대신 실패 alert, 실패 field
   assert.equal(typeof callback, 'function');
   await callback();
 
-  assert.equal(harness.sent.length, 3);
-  const alert = harness.sent[0].embeds[0].data;
-  const patch = harness.sent[1].embeds[0].data;
-  assert.match(alert.description, /AI 요약에 실패/);
-  assert.doesNotMatch(alert.description, /분석하고 요약했습니다/);
-  assert.equal(patch.fields[0].name, '⚠️ AI 요약 실패');
-  assert.doesNotMatch(patch.fields[0].value, /RAW_SCHEDULER_PATCH_CONTENT/);
-  assert.equal(harness.sent[2], `📎 **원문 보기:** ${harness.patchData.url}`);
+  assert.equal(harness.sent.length, 1);
+  const body = texts(harness.sent[0]).join('\n');
+  assert.match(body, /AI 요약을 만들지 못했어요/);
+  assert.doesNotMatch(body, /RAW_SCHEDULER_PATCH_CONTENT|offline test/, '실패 사유는 로그에만');
+  assert.deepEqual(buttons(harness.sent[0]).map((b) => b.url), [harness.patchData.url]);
 
   harness.scheduler.stopUnifiedPatchScheduler();
 });
 
-test('scheduler는 Discord 한도에 맞춰 26개 field를 25개와 1개 embed로 나눈다', async () => {
-  const fields = Array.from({ length: 26 }, (_, index) => ({
-    name: `section-${index + 1}`,
-    value: `summary-${index + 1}`,
-  }));
+test('scheduler는 긴 섹션을 카드 여러 장으로 이어 보내고, 제목은 첫 장·버튼은 마지막 장에만 둔다', async () => {
+  const fields = [
+    { name: '챔피언 상향', value: '• **항목 0** — 증가' },
+    ...Array.from({ length: 25 }, (_, index) => ({ name: '챔피언 상향 (계속)', value: `• **항목 ${index + 1}** — 증가` })),
+  ];
   const harness = createSchedulerHarness({
-    summary: '## 📋 패치 요약\n정상 요약',
+    summary: '## 패치 요약\n정상 요약',
     embedData: {
-      title: '📰 25.18 패치노트',
+      title: '25.18 패치노트',
       url: 'https://example.invalid/patch-25-18',
       color: 0x1a78ae,
       footer: { text: 'offline test' },
@@ -564,21 +508,24 @@ test('scheduler는 Discord 한도에 맞춰 26개 field를 25개와 1개 embed�
   await harness.scheduler.startUnifiedPatchScheduler(harness.client);
   await harness.getScheduledCallback()();
 
-  assert.equal(harness.sent.length, 4);
-  assert.equal(harness.sent[0].embeds[0].data.fields.length, 0);
-  assert.equal(harness.sent[1].embeds[0].data.fields.length, 25);
-  assert.equal(harness.sent[2].embeds[0].data.fields.length, 1);
-  assert.equal(harness.sent[3], `📎 **원문 보기:** ${harness.patchData.url}`);
+  assert.ok(harness.sent.length >= 2, '컴포넌트 40개 제한 때문에 나뉘어야 한다');
+  const all = harness.sent.map((p) => texts(p).join('\n'));
+  assert.match(all[0], /## 25\.18 패치/);
+  for (const body of all.slice(1)) assert.doesNotMatch(body, /## 25\.18 패치/);
+  for (let i = 0; i <= 25; i++) assert.match(all.join('\n'), new RegExp(`항목 ${i}\\*\\*`));
+  assert.equal((all.join('\n').match(/### 챔피언 상향/g) || []).length, 1, '(계속) 조각은 제목 없이 이어 붙인다');
+  harness.sent.slice(0, -1).forEach((p) => assert.equal(buttons(p).length, 0));
+  assert.deepEqual(buttons(harness.sent.at(-1)).map((b) => b.url), [harness.patchData.url]);
 
   harness.scheduler.stopUnifiedPatchScheduler();
 });
 
 test('scheduler는 같은 patch를 다시 발견해도 배달 기록을 통해 한 번만 게시한다', async () => {
-  const fields = [{ name: '📋 패치 요약', value: '정상 요약' }];
+  const fields = [{ name: '패치 요약', value: '정상 요약' }];
   const harness = createSchedulerHarness({
-    summary: '## 📋 패치 요약\n정상 요약',
+    summary: '## 패치 요약\n정상 요약',
     embedData: {
-      title: '📰 25.18 패치노트',
+      title: '25.18 패치노트',
       url: 'https://example.invalid/patch-25-18',
       color: 0x1a78ae,
       footer: { text: 'offline test' },
@@ -591,11 +538,8 @@ test('scheduler는 같은 patch를 다시 발견해도 배달 기록을 통해 �
   await callback();
   await callback();
 
-  const originalLinks = harness.sent.filter(
-    (payload) => payload === `📎 **원문 보기:** ${harness.patchData.url}`
-  );
-  assert.equal(harness.sent.length, 3);
-  assert.equal(originalLinks.length, 1);
+  assert.equal(harness.sent.length, 1);
+  assert.deepEqual(buttons(harness.sent[0]).map((b) => b.url), [harness.patchData.url]);
 
   harness.scheduler.stopUnifiedPatchScheduler();
 });

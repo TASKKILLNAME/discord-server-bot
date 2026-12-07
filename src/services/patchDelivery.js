@@ -1,4 +1,5 @@
 const { pool } = require('../db');
+const { patchLinkOf, componentFingerprint } = require('./patchLayout');
 
 function canonicalUrl(value) {
   const url = new URL(value);
@@ -44,8 +45,9 @@ async function deliverPatch(game, channel, patchUrl, buildPayloads) {
       if (!receipt) {
         // Legacy patch_state includes silent startup syncs, so it is NOT evidence of delivery.
         const alreadySent = await history(channel, message => {
-          if (!message.content.startsWith('📎 **원문 보기:**')) return false;
-          try { return canonicalUrl(message.content.split('**원문 보기:**')[1].trim()) === url; }
+          const link = patchLinkOf(message);
+          if (!link) return false;
+          try { return canonicalUrl(link) === url; }
           catch { return false; }
         });
         const payloads = alreadySent ? [] : await buildPayloads();
@@ -64,7 +66,9 @@ async function deliverPatch(game, channel, patchUrl, buildPayloads) {
           message.createdTimestamp >= new Date(receipt.created_at).getTime() - 1000 &&
           (message.content || '') === (payload.content || '') &&
           (!payload.embeds || message.embeds.length === payload.embeds.length) &&
-          (payload.embeds || []).every((embed, index) => contains(message.embeds[index].toJSON(), embed))
+          (payload.embeds || []).every((embed, index) => contains(message.embeds[index].toJSON(), embed)) &&
+          // V2 카드는 content 가 비어 있으므로 글자·버튼 지문으로 같은 카드인지 본다
+          (!payload.components || componentFingerprint(message.components) === componentFingerprint(payload.components))
         );
         if (!found) await channel.send(payload);
         await db.query(

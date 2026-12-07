@@ -24,14 +24,6 @@ const FIXTURES = [
       '<a href="/ko-kr/news/game-updates/patch-26-17-notes/"><h2>26.17 패치 노트</h2></a>',
   },
   {
-    game: 'valorant',
-    modulePath: 'src/services/valorantCrawler.js',
-    listUrl: 'https://playvalorant.com/ko-kr/news/game-updates/',
-    patchUrl: 'https://playvalorant.com/ko-kr/news/game-updates/valorant-patch-notes-11-08/',
-    listHtml:
-      '<a href="/ko-kr/news/game-updates/valorant-patch-notes-11-08/"><h2>발로란트 11.08 패치 노트</h2></a>',
-  },
-  {
     game: 'tft',
     modulePath: 'src/services/tftCrawler.js',
     listUrl: 'https://teamfighttactics.leagueoflegends.com/ko-kr/news/',

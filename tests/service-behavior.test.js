@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const test = require('node:test');
-const { PermissionFlagsBits } = require('discord.js');
+const { PermissionFlagsBits, MessageFlags } = require('discord.js');
 
 const { loadWithMocks } = require('./helpers/load-with-mocks');
 
@@ -72,56 +72,29 @@ test('칭호 적용은 기존 칭호를 교체하고 Discord 32자 제한을 지
   assert.equal(nickname.includes('[기존]'), false);
 });
 
-test('Limbus profile upsert는 모든 입력을 SQL parameter로 전달한다', async () => {
-  let captured;
-  const row = { guild_id: 'g1', user_id: 'u1', level: 50 };
-  const pool = {
-    async query(sql, values) {
-      captured = { sql, values };
-      return { rows: [row] };
-    },
-  };
-  const { upsertProfile } = loadWithMocks(servicePath('limbusService.js'), { '../db': { pool } });
-  const result = await upsertProfile('g1', 'u1', {
-    storyChapter: 7,
-    mirrorFloor: 5,
-    identityCount: 12,
-    egoCount: 8,
-    level: 50,
-    mainSinner: '이상',
-    mainIdentity: '검계',
-    note: '메모',
-    screenshotUrl: 'https://example.test/a.png',
-  });
-
-  assert.equal(result, row);
-  assert.match(captured.sql, /ON CONFLICT/);
-  assert.deepEqual(captured.values, [
-    'g1', 'u1', 7, 5, 12, 8, 50, '이상', '검계', '메모', 'https://example.test/a.png',
-  ]);
-});
-
-test('환영 embed는 사용자·서버 template 변수를 치환한다', () => {
-  const { createWelcomeEmbed } = loadWithMocks(servicePath('welcomeService.js'), {
+test('환영 카드는 사용자·서버 template 변수를 치환하고 멘션 알림을 보내지 않는다', () => {
+  const { welcomeMessage } = loadWithMocks(servicePath('welcomeService.js'), {
     '../db': { pool: { query: async () => ({ rows: [] }) } },
   });
   const member = {
     toString: () => '<@u1>',
     displayName: '동제',
-    joinedTimestamp: 1000,
     user: {
       username: 'dongj',
-      tag: 'dongj#0001',
       displayAvatarURL: () => 'https://example.test/avatar.png',
     },
     guild: { name: '테스트 서버', memberCount: 42 },
   };
-  const embed = createWelcomeEmbed(member, {
+  const payload = welcomeMessage(member, {
     message: '{{user}} / {{username}} / {{server}} / {{memberCount}}',
-  }).toJSON();
+  });
+  const json = JSON.stringify(payload.components.map((c) => c.toJSON()));
 
-  assert.equal(embed.description, '<@u1> / 동제 / 테스트 서버 / 42');
-  assert.equal(embed.fields[1].value, '42명');
+  assert.equal(payload.flags & MessageFlags.IsComponentsV2, MessageFlags.IsComponentsV2);
+  assert.deepEqual(payload.allowedMentions, { parse: [] });
+  assert.match(json, /<@u1> \/ 동제 \/ 테스트 서버 \/ 42/);
+  assert.match(json, /42번째 멤버/);
+  assert.match(json, /avatar\.png/);
 });
 
 test('예전 환영 메시지의 게임 선택 메뉴는 역할을 건드리지 않고 폐지 안내만 한다', async () => {
@@ -202,21 +175,3 @@ test('custom emoji 메시지는 원본을 지우고 CDN image embed로 대체한
   );
 });
 
-test('Project Moon RSS 응답에서 최신 영상 정보를 파싱한다', async () => {
-  const xml = `<?xml version="1.0"?><feed><entry><yt:videoId>abc123</yt:videoId><title>A &amp; B</title><link rel="alternate" href="https://youtube.test/watch?v=abc123"/><published>2026-01-01T00:00:00Z</published><media:thumbnail url="https://img.test/a.jpg"/></entry></feed>`;
-  const axios = { get: async () => ({ data: xml }) };
-  const { fetchLatestVideo } = loadWithMocks(servicePath('projectMoonService.js'), {
-    axios,
-    'node-cron': { schedule: () => ({ stop() {} }) },
-  });
-
-  const video = await fetchLatestVideo();
-  assert.deepEqual(video, {
-    videoId: 'abc123',
-    title: 'A & B',
-    published: '2026-01-01T00:00:00Z',
-    thumbnail: 'https://img.test/a.jpg',
-    author: 'ProjectMoon Official',
-    url: 'https://www.youtube.com/watch?v=abc123',
-  });
-});

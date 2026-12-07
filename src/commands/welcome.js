@@ -7,7 +7,7 @@ const {
 const {
   getGuildSettings,
   updateGuildSettings,
-  createWelcomeEmbed,
+  welcomeMessage,
 } = require('../services/welcomeService');
 
 module.exports = {
@@ -103,12 +103,9 @@ module.exports = {
       });
     }
 
-    const embed = createWelcomeEmbed(interaction.member, settings);
-
-    await channel.send({
-      content: '🧪 **[테스트]** 환영 메시지 미리보기:',
-      embeds: [embed],
-    });
+    // V2 카드는 content 를 같이 못 보내므로 안내 문구를 먼저 따로 보낸다
+    await channel.send({ content: '🧪 **[테스트]** 환영 메시지 미리보기:' });
+    await channel.send(welcomeMessage(interaction.member, settings));
 
     await interaction.reply({
       content: `✅ 테스트 환영 메시지가 ${channel}에 전송되었습니다!`,

@@ -1,13 +1,11 @@
-const { patchPayloads } = require('./patchLayout');
+const { patchPayloads, SECTIONS } = require('./patchLayout');
 const cron = require('node-cron');
 const fs = require('fs');
 const path = require('path');
-const { EmbedBuilder } = require('discord.js');
 const { pool } = require('../db');
 const { deliverPatch, canonicalUrl } = require('./patchDelivery');
 
 const lolCrawler = require('./patchCrawler');
-const valorantCrawler = require('./valorantCrawler');
 const tftCrawler = require('./tftCrawler');
 
 const {
@@ -17,8 +15,6 @@ const {
   extractStructuredPatchData,
   summarizeTftPatchNotes,
   formatTftForDiscord,
-  summarizeValorantPatchNotes,
-  formatValorantForDiscord,
 } = require('./aiSummarizer');
 
 const DATA_DIR = path.join(__dirname, '../../data');
@@ -27,38 +23,36 @@ const PATCH_DATA_FILE = path.join(DATA_DIR, 'patch.json');
 // ============================================
 // 게임별 설정
 // ============================================
+// enabled: false 인 게임은 자동 알림을 돌리지 않고 슬래시 명령도 등록하지 않는다.
+// 코드와 등록된 채널(DB)은 그대로 두므로 true 로 바꾸면 다시 켜진다.
 const GAME_CONFIGS = {
   lol: {
     name: '롤',
+    displayName: 'League of Legends',
     gameKey: 'lol',
     crawler: lolCrawler,
     summarize: summarizePatchNotes,
     format: formatForDiscord,
-    alertTitle: '🔔 새로운 롤 패치노트가 발표되었습니다!',
-    alertColor: 0xff4444,
     defaultTitle: '롤 패치노트',
-  },
-  valorant: {
-    name: '발로란트',
-    gameKey: 'valorant',
-    crawler: valorantCrawler,
-    summarize: summarizeValorantPatchNotes,
-    format: formatValorantForDiscord,
-    alertTitle: '🔔 새로운 발로란트 패치노트가 발표되었습니다!',
-    alertColor: 0xff4655,
-    defaultTitle: '발로란트 패치노트',
+    enabled: true,
   },
   tft: {
     name: 'TFT',
+    displayName: 'TFT',
     gameKey: 'tft',
     crawler: tftCrawler,
     summarize: summarizeTftPatchNotes,
     format: formatTftForDiscord,
-    alertTitle: '🔔 새로운 TFT 패치노트가 발표되었습니다!',
-    alertColor: 0xc89b3c,
     defaultTitle: 'TFT 패치노트',
+    enabled: false, // 당분간 롤만 운영
   },
 };
+
+const ENABLED_GAMES = Object.keys(GAME_CONFIGS).filter((key) => GAME_CONFIGS[key].enabled);
+
+function isGameEnabled(gameKey) {
+  return Boolean(GAME_CONFIGS[gameKey]?.enabled);
+}
 
 // ============================================
 // 채널 데이터 관리 (PostgreSQL)
@@ -141,8 +135,9 @@ function makeGameApi(gameKey) {
       console.log(`🤖 ${config.name} AI 요약 생성 중...`);
       const summary = await config.summarize(patchData);
       const embedData = config.format(summary, patchData);
+      const summaryFailed = summary.startsWith(SUMMARY_FAILED_MARKER);
 
-      for (const payload of patchPayloads(embedData, patchData)) {
+      for (const payload of buildPatchMessages(gameKey, embedData, patchData, summaryFailed)) {
         await channel.send(payload);
       }
     },
@@ -151,28 +146,24 @@ function makeGameApi(gameKey) {
 
 // 게임별 API 객체
 const lol = makeGameApi('lol');
-const valorant = makeGameApi('valorant');
 const tft = makeGameApi('tft');
 
-const GAME_APIS = { lol, valorant, tft };
+const GAME_APIS = { lol, tft };
 
 // ============================================
 // 스케줄러 내부 함수
 // ============================================
-async function sendPatchEmbeds(channel, embedData, patchData, config, summaryFailed) {
-  const alertEmbed = new EmbedBuilder()
-    .setTitle(config.alertTitle)
-    .setDescription(
-      summaryFailed
-        ? '⚠️ AI 요약에 실패했습니다. 아래 원문 링크를 확인해주세요.'
-        : 'AI가 패치노트를 분석하고 요약했습니다.'
-    )
-    .setColor(config.alertColor)
-    .setTimestamp();
+/** 패치 알림으로 보낼 메시지 목록 (순서대로 전송). 자동 알림과 수동 명령이 같은 레이아웃을 쓴다. */
+function buildPatchMessages(gameKey, embedData, patchData, summaryFailed) {
+  return patchPayloads(embedData, patchData, {
+    summaryFailed,
+    gameName: GAME_CONFIGS[gameKey].displayName,
+    sections: SECTIONS[gameKey],
+  });
+}
 
-  await channel.send({ embeds: [alertEmbed] });
-
-  for (const payload of patchPayloads(embedData, patchData)) {
+async function sendPatchEmbeds(channel, embedData, patchData, gameKey, summaryFailed) {
+  for (const payload of buildPatchMessages(gameKey, embedData, patchData, summaryFailed)) {
     await channel.send(payload);
   }
 }
@@ -226,7 +217,7 @@ async function checkAndNotifyGame(client, gameKey) {
     const payloads = [];
     await sendPatchEmbeds({ send: async payload => {
       payloads.push(typeof payload === 'string' ? { content: payload } : JSON.parse(JSON.stringify(payload)));
-    } }, embedData, patchData, config, summaryFailed);
+    } }, embedData, patchData, gameKey, summaryFailed);
     return payloads;
     })();
     let successCount = 0;
@@ -266,37 +257,24 @@ async function checkAndNotifyGame(client, gameKey) {
 let scheduledTask = null;
 
 async function startUnifiedPatchScheduler(client) {
-  // 등록된 서버 수 로그
-  const lolChannels = await lol.getAllPatchChannels();
-  const valorantChannels = await valorant.getAllPatchChannels();
-  const tftChannels = await tft.getAllPatchChannels();
+  const names = ENABLED_GAMES.map((key) => GAME_CONFIGS[key].name).join('/');
+  const counts = await Promise.all(ENABLED_GAMES.map((key) => GAME_APIS[key].getAllPatchChannels()));
+  const summary = ENABLED_GAMES.map((key, i) => `${GAME_CONFIGS[key].name}: ${counts[i].length}개`).join(' | ');
 
-  const lolCount = lolChannels.length;
-  const valorantCount = valorantChannels.length;
-  const tftCount = tftChannels.length;
-
-  if (lolCount + valorantCount + tftCount === 0) {
+  if (counts.every((list) => list.length === 0)) {
     console.log('⚠️ 패치노트 알림 채널이 설정된 서버가 없습니다.');
   } else {
-    console.log(`🔄 통합 패치노트 스케줄러 시작 (30분 간격)`);
-    console.log(`   롤: ${lolCount}개 | 발로란트: ${valorantCount}개 | TFT: ${tftCount}개 서버`);
+    console.log(`🔄 패치노트 스케줄러 시작 (30분 간격, ${names})`);
+    console.log(`   ${summary} 서버`);
   }
 
-  // 단일 cron으로 3개 게임 동시 체크
+  const checkAll = () => Promise.all(ENABLED_GAMES.map((key) => checkAndNotifyGame(client, key)));
   scheduledTask = cron.schedule('*/30 * * * *', async () => {
-    console.log(`\n⏰ [${new Date().toLocaleString('ko-KR')}] 패치노트 체크 중 (롤/발로란트/TFT)...`);
-    await Promise.all([
-      checkAndNotifyGame(client, 'lol'),
-      checkAndNotifyGame(client, 'valorant'),
-      checkAndNotifyGame(client, 'tft'),
-    ]);
+    console.log(`\n⏰ [${new Date().toLocaleString('ko-KR')}] 패치노트 체크 중 (${names})...`);
+    await checkAll();
   });
   console.log('🔍 시작 시 미전송 패치 확인 (채널별 전송 기록 기준)...');
-  await Promise.all([
-    checkAndNotifyGame(client, 'lol'),
-    checkAndNotifyGame(client, 'valorant'),
-    checkAndNotifyGame(client, 'tft'),
-  ]);
+  await checkAll();
 }
 
 function stopUnifiedPatchScheduler() {
@@ -307,9 +285,10 @@ function stopUnifiedPatchScheduler() {
 }
 
 module.exports = {
+  buildPatchMessages,
+  isGameEnabled,
   startUnifiedPatchScheduler,
   stopUnifiedPatchScheduler,
   lol,
-  valorant,
   tft,
 };

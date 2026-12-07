@@ -1,5 +1,11 @@
 const { pool } = require('../db');
-const { EmbedBuilder } = require('discord.js');
+const {
+  ContainerBuilder,
+  SectionBuilder,
+  TextDisplayBuilder,
+  ThumbnailBuilder,
+  MessageFlags,
+} = require('discord.js');
 
 // ============================================
 // 📁 DB 설정 관리 (welcomeSettings)
@@ -40,24 +46,35 @@ function parseTemplate(template, member) {
 // ============================================
 // 👋 환영 임베드 생성
 // ============================================
-function createWelcomeEmbed(member, settings) {
-  const defaultMessage =
-    '{{user}}님, **{{server}}**에 오신 것을 환영합니다! 🎉\n곧 맞는 방을 열어드릴게요. 잠시만 기다려주세요!';
-  const message = settings?.message || defaultMessage;
-  const parsedMessage = parseTemplate(message, member);
+const DEFAULT_WELCOME =
+  '**{{server}}**에 온 걸 환영해요.\n서버장이 곧 같이 놀 방을 열어드릴 거예요. 잠깐만 기다려주세요!';
 
-  return new EmbedBuilder()
-    .setTitle('👋 환영합니다!')
-    .setDescription(parsedMessage)
-    .setThumbnail(member.user.displayAvatarURL({ dynamic: true, size: 256 }))
-    .addFields(
-      { name: '👤 멤버', value: member.user.tag, inline: true },
-      { name: '👥 멤버 수', value: `${member.guild.memberCount}명`, inline: true },
-      { name: '📅 가입일', value: `<t:${Math.floor(member.joinedTimestamp / 1000)}:R>`, inline: true }
+/**
+ * 환영 카드 (Components V2). 프로필 사진 옆에 인사, 아래에 몇 번째 멤버인지.
+ * 예전 embed 의 "가입일: 방금 전" 처럼 의미 없는 칸은 뺐다. 멘션은 알림이 가지 않게 둔다(예전과 동일).
+ */
+function welcomeMessage(member, settings) {
+  const body = parseTemplate(settings?.message || DEFAULT_WELCOME, member);
+  const name = member.displayName || member.user.username;
+  const section = new SectionBuilder()
+    .addTextDisplayComponents(
+      new TextDisplayBuilder().setContent(`## ${name}님, 어서 와요`),
+      new TextDisplayBuilder().setContent(body)
     )
-    .setColor(0x57f287)
-    .setFooter({ text: member.guild.name })
-    .setTimestamp();
+    .setThumbnailAccessory(
+      new ThumbnailBuilder().setURL(member.user.displayAvatarURL({ size: 256 }))
+    );
+  const container = new ContainerBuilder()
+    .setAccentColor(0x57f287)
+    .addSectionComponents(section)
+    .addTextDisplayComponents(
+      new TextDisplayBuilder().setContent(`-# ${member.guild.memberCount}번째 멤버 · ${member.guild.name}`)
+    );
+  return {
+    components: [container],
+    flags: MessageFlags.IsComponentsV2,
+    allowedMentions: { parse: [] },
+  };
 }
 
 // ============================================
@@ -81,9 +98,7 @@ async function handleMemberJoin(member) {
       return;
     }
 
-    const embed = createWelcomeEmbed(member, settings);
-
-    await channel.send({ embeds: [embed] });
+    await channel.send(welcomeMessage(member, settings));
     console.log(`👋 환영 메시지 전송: ${member.user.tag} → ${member.guild.name}`);
   } catch (err) {
     console.error('환영 메시지 전송 오류:', err);
@@ -104,7 +119,7 @@ async function handleRetiredGameSelect(interaction) {
 module.exports = {
   getGuildSettings,
   updateGuildSettings,
-  createWelcomeEmbed,
+  welcomeMessage,
   handleMemberJoin,
   handleRetiredGameSelect,
 };

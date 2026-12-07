@@ -11,7 +11,7 @@ const commandFiles = fs
 
 for (const file of commandFiles) {
   const command = require(path.join(commandsPath, file));
-  if ('data' in command && 'execute' in command) {
+  if ('data' in command && 'execute' in command && !command.disabled) {
     commands.push(command.data.toJSON());
     console.log(`📝 명령어 로드: ${command.data.name}`);
   }
