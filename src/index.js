@@ -95,6 +95,7 @@ const { handleVoteButton } = require('./services/voteService');
 const { startTracker, stopTracker } = require('./services/activityTrackerService');
 const { closeBrowser } = require('./services/imageService');
 const { init: initLolPsCache } = require('./services/lolPsService');
+const { initGeminiChannels, handleGeminiMessage } = require('./services/geminiService');
 
 // ============================================
 // 클라이언트 설정
@@ -142,6 +143,9 @@ client.once(Events.ClientReady, async (c) => {
 
     // DB 초기화
     await initDb();
+
+    // Gemini 전용 채널 캐시 로드
+    await initGeminiChannels();
 
     // 상태 메시지 설정
     client.user.setActivity('/도움말 로 명령어 확인', { type: 3 }); // WATCHING
@@ -437,6 +441,13 @@ client.on(Events.MessageCreate, async (message) => {
     }
   } catch (error) {
     console.error('XP 처리 오류:', error);
+  }
+
+  // ✨ Gemini 전용 채널 자동 응답 (순수 대화·이미지 전용)
+  try {
+    await handleGeminiMessage(message);
+  } catch (error) {
+    console.error('Gemini 처리 오류:', error);
   }
 });
 

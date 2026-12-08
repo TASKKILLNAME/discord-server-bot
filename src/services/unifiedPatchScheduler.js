@@ -1,4 +1,12 @@
-const { patchPayloads, sendPatchPayload, SECTIONS } = require('./patchLayout');
+const { ChannelType } = require('discord.js');
+const {
+  patchPayloads,
+  sendPatchPayload,
+  createPatchThread,
+  forumPostTitle,
+  resolveForumTagIds,
+  SECTIONS,
+} = require('./patchLayout');
 const cron = require('node-cron');
 const fs = require('fs');
 const path = require('path');
@@ -30,6 +38,7 @@ const GAME_CONFIGS = {
     name: '롤',
     displayName: 'League of Legends',
     gameKey: 'lol',
+    forumTags: ['LoL', '롤'],
     crawler: lolCrawler,
     summarize: summarizePatchNotes,
     format: formatForDiscord,
@@ -40,6 +49,7 @@ const GAME_CONFIGS = {
     name: 'TFT',
     displayName: 'TFT',
     gameKey: 'tft',
+    forumTags: ['TFT', '롤토체스'],
     crawler: tftCrawler,
     summarize: summarizeTftPatchNotes,
     format: formatTftForDiscord,
@@ -130,16 +140,30 @@ function makeGameApi(gameKey) {
     forceGetLatestPatch: config.crawler.forceGetLatestPatch,
     loadLastPatch: config.crawler.loadLastPatch,
 
-    // 채널에 패치노트 전송 (명령어용)
+    // 채널에 패치노트 전송 (명령어용 — 일반 텍스트 채널과 포럼 채널 모두 지원)
     async sendPatchToChannel(channel, patchData) {
       console.log(`🤖 ${config.name} AI 요약 생성 중...`);
       const summary = await config.summarize(patchData);
       const embedData = config.format(summary, patchData);
       const summaryFailed = summary.startsWith(SUMMARY_FAILED_MARKER);
+      const payloads = buildPatchMessages(gameKey, embedData, patchData, summaryFailed);
 
-      for (const payload of buildPatchMessages(gameKey, embedData, patchData, summaryFailed)) {
+      if (channel.type === ChannelType.GuildForum) {
+        const thread = await createPatchThread(channel, {
+          name: forumPostTitle(patchData.title || config.defaultTitle),
+          appliedTags: resolveForumTagIds(channel, config.forumTags),
+          payload: payloads[0],
+        });
+        for (const extra of payloads.slice(1)) {
+          await sendPatchPayload(thread, extra);
+        }
+        return thread;
+      }
+
+      for (const payload of payloads) {
         await sendPatchPayload(channel, payload);
       }
+      return null;
     },
   };
 }
@@ -230,7 +254,11 @@ async function checkAndNotifyGame(client, gameKey) {
           failCount++;
           continue;
         }
-        if (await deliverPatch(gameKey, channel, latest.url, buildPayloads)) successCount++;
+        const deliverOptions = {
+          postTitle: forumPostTitle(latest.title || config.defaultTitle),
+          tagNames: config.forumTags,
+        };
+        if (await deliverPatch(gameKey, channel, latest.url, buildPayloads, deliverOptions)) successCount++;
         else failCount++;
       } catch (err) {
         console.error(`❌ ${config.name} 패치 알림 실패 (서버: ${guildId}):`, err.message);

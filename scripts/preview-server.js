@@ -14,9 +14,17 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { ChannelType, OverwriteType, PermissionFlagsBits, PermissionsBitField } = require('discord.js');
+const {
+  ChannelType,
+  ForumLayoutType,
+  OverwriteType,
+  PermissionFlagsBits,
+  PermissionsBitField,
+  SortOrderType,
+} = require('discord.js');
 const { createRoom, MEMBER_ALLOW } = require('../src/services/privateRoomService');
 const { LEADER_ROLE_NAME } = require('../src/constants/serverLayout');
+const { TRIGGER_NAME } = require('../src/services/tempVoiceService');
 
 // 방·친구 구성은 JSON 으로 둔다. 실제 친구 이름은 저장소(공개)에 올리지 않도록
 // scripts/preview-layout.local.json (gitignore) 에 두고, 없으면 example 을 쓴다.
@@ -38,14 +46,32 @@ function loadLayout(file) {
   return { ...layout, privateChannels: layout.privateChannels ?? [], file: target };
 }
 
+// OCP 코어(수정 닫힘): 공용 + 메인 게임방은 전원 공개 (게스트·신규 멤버가 권한 요청 없이 바로 합류)
 const PUBLIC = {
   name: '공용',
   channels: [
     { name: '공지', type: ChannelType.GuildText, readOnly: true },
     { name: '자유채팅', type: ChannelType.GuildText },
-    { name: '패치노트', type: ChannelType.GuildText, readOnly: true },
+    {
+      name: '패치노트',
+      type: ChannelType.GuildText,
+      preferForum: true,
+      readOnly: true,
+      topic: '롤 패치노트 요약 아카이브 — 패치별 댓글로 자유롭게 얘기해요',
+      availableTags: [{ name: 'LoL' }],
+    },
     { name: '방송알림', type: ChannelType.GuildText, readOnly: true, topic: 'LCK 등 방송 시작 알림' },
     { name: '자유 음성', type: ChannelType.GuildVoice },
+  ],
+};
+
+const PUBLIC_GAME = {
+  name: '게임방',
+  channels: [
+    { name: '게임-채팅', type: ChannelType.GuildText },
+    { name: '게임-정보', type: ChannelType.GuildText, topic: '할 게임 추천·스샷 · 추리게임 등 인게임 스샷 공유' },
+    { name: '게임 음성', type: ChannelType.GuildVoice },
+    { name: TRIGGER_NAME, type: ChannelType.GuildVoice },
   ],
 };
 
@@ -79,28 +105,55 @@ async function buildPreview(guild, botMember, layout = loadLayout()) {
   const { rooms: ROOMS, privateChannels: PRIVATE_CHANNELS, personas: PERSONAS } = layout;
   const log = [];
 
-  // 1) 공용 카테고리 (전원 공개) — 이미 카테고리가 있어도 새로 추가된 공용 채널은 채워 넣는다
-  let publicCat = findCategory(guild, PUBLIC.name);
-  if (!publicCat) {
-    publicCat = await guild.channels.create({ name: PUBLIC.name, type: ChannelType.GuildCategory, reason: '개편 미리보기' });
-    log.push(`🆕 ${PUBLIC.name}`);
-  }
-  for (const ch of PUBLIC.channels) {
-    const exists = guild.channels.cache.find((c) => c.parentId === publicCat.id && c.type === ch.type && c.name === ch.name);
-    if (!exists) {
-      await guild.channels.create({
-        name: ch.name,
-        type: ch.type,
-        parent: publicCat.id,
-        topic: ch.topic,
-        permissionOverwrites: ch.readOnly
-          ? [{ id: guild.roles.everyone.id, type: OverwriteType.Role, deny: [PermissionFlagsBits.SendMessages] }]
-          : undefined,
-        reason: '개편 미리보기',
-      });
-      log.push(`🆕 ${PUBLIC.name} › ${ch.name}`);
+  // 1) 고정 코어 카테고리 (전원 공개: 공용 + 메인 게임방)
+  const hasCommunity = Boolean(guild.features?.includes?.('COMMUNITY'));
+  const ensurePublicCategory = async (spec) => {
+    let cat = findCategory(guild, spec.name);
+    if (!cat) {
+      cat = await guild.channels.create({ name: spec.name, type: ChannelType.GuildCategory, reason: '개편 미리보기' });
+      log.push(`🆕 ${spec.name}`);
     }
-  }
+    for (const ch of spec.channels) {
+      const useForum = Boolean(ch.preferForum && hasCommunity);
+      const channelType = useForum ? ChannelType.GuildForum : ch.type;
+      const exists = guild.channels.cache.find((c) =>
+        c.parentId === cat.id &&
+        c.name === ch.name &&
+        (c.type === channelType || (ch.preferForum && (c.type === ChannelType.GuildForum || c.type === ChannelType.GuildText)))
+      );
+      if (!exists) {
+        await guild.channels.create({
+          name: ch.name,
+          type: channelType,
+          parent: cat.id,
+          topic: ch.topic,
+          ...(useForum
+            ? {
+                defaultForumLayout: ForumLayoutType.GalleryView,
+                defaultSortOrder: SortOrderType.CreationDate,
+                availableTags: ch.availableTags,
+              }
+            : {}),
+          permissionOverwrites: useForum
+            ? [{
+                id: guild.roles.everyone.id,
+                type: OverwriteType.Role,
+                deny: [PermissionFlagsBits.SendMessages],
+                allow: [PermissionFlagsBits.SendMessagesInThreads],
+              }]
+            : ch.readOnly
+              ? [{ id: guild.roles.everyone.id, type: OverwriteType.Role, deny: [PermissionFlagsBits.SendMessages] }]
+              : undefined,
+          reason: '개편 미리보기',
+        });
+        log.push(`🆕 ${spec.name} › ${ch.name}`);
+      }
+    }
+    return cat;
+  };
+
+  const publicCat = await ensurePublicCategory(PUBLIC);
+  await ensurePublicCategory(PUBLIC_GAME);
 
   // 2) 단톡방 — 실서버와 같은 createRoom 사용
   const rooms = {};
@@ -223,4 +276,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { buildPreview, loadLayout, EXAMPLE_LAYOUT, PUBLIC };
+module.exports = { buildPreview, loadLayout, EXAMPLE_LAYOUT, PUBLIC, PUBLIC_GAME };

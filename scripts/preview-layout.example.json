@@ -1,6 +1,5 @@
 {
   "rooms": [
-    { "key": "game",  "name": "게임방", "withTrigger": true },
     { "key": "roomA", "name": "방A" },
     { "key": "roomB", "name": "방B" },
     { "key": "roomC", "name": "방C" }
@@ -9,10 +8,10 @@
     { "key": "secret", "name": "비밀채널" }
   ],
   "personas": [
+    { "name": "게스트", "rooms": [] },
     { "name": "친구1", "rooms": ["roomB"] },
     { "name": "친구2", "rooms": ["roomA", "roomC"] },
-    { "name": "친구3", "rooms": ["game", "roomA"] },
-    { "name": "게임방 멤버", "rooms": ["game"] },
+    { "name": "친구3", "rooms": ["roomA"] },
     { "name": "비밀채널 친구", "rooms": [], "channels": ["secret"], "admin": true }
   ]
 }
