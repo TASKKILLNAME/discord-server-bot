@@ -206,7 +206,7 @@ async function createTempChannel(voiceState) {
       name: channelName,
       type: ChannelType.GuildVoice,
       parent: channel.parentId,
-      bitrate: 64000,
+      bitrate: 96000,
       permissionOverwrites: mergeOverwrites(channel.parent, extraOverwrites),
       reason: `임시 음성채널 (${member.user.tag})`,
     });
@@ -216,10 +216,19 @@ async function createTempChannel(voiceState) {
       ownerId: member.id,
       guildId: guild.id,
       createdAt: Date.now(),
+      locked: false,
     });
 
     // 유저를 새 채널로 이동
     await member.voice.setChannel(tempChannel);
+
+    // 임시 음성방 내장 채팅에 1클릭 제어 패널 게시 (실패해도 방 생성은 유지)
+    if (typeof tempChannel.send === 'function') {
+      const { sendVoicePanel } = require('./tempVoicePanel');
+      await sendVoicePanel(tempChannel, member).catch((err) => {
+        console.error('임시 방 제어 패널 전송 실패:', err.message);
+      });
+    }
 
     console.log(`🔊 임시 방 생성: ${channelName} (by ${member.user.tag})`);
   } catch (err) {

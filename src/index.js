@@ -96,6 +96,13 @@ const { startTracker, stopTracker } = require('./services/activityTrackerService
 const { closeBrowser } = require('./services/imageService');
 const { init: initLolPsCache } = require('./services/lolPsService');
 const { initGeminiChannels, handleGeminiMessage } = require('./services/geminiService');
+const {
+  handleVoicePanelButton,
+  handleVoicePanelModal,
+  handleVoicePanelSelect,
+} = require('./services/tempVoicePanel');
+const { handleLinkFix } = require('./services/linkFixerService');
+const { startFreeGameScheduler, stopFreeGameScheduler } = require('./services/freeGamesService');
 
 // ============================================
 // 클라이언트 설정
@@ -156,6 +163,9 @@ client.once(Events.ClientReady, async (c) => {
     // 치지직 LCK 경기 시작 알림 스케줄러 시작
     await startLckScheduler(client);
 
+    // 에픽 · 스팀 100% 무료 게임 배포 알림 스케줄러 시작
+    await startFreeGameScheduler(client);
+
     // 이벤트 알림 스케줄러 시작
     startEventScheduler(client);
 
@@ -183,8 +193,8 @@ client.once(Events.ClientReady, async (c) => {
 // 슬래시 명령어 처리
 // ============================================
 client.on(Events.InteractionCreate, async (interaction) => {
-  // ── Context Menu (우클릭) 처리 ──
-  if (interaction.isUserContextMenuCommand()) {
+  // ── Context Menu (우클릭: 유저 · 메시지) 처리 ──
+  if (interaction.isContextMenuCommand()) {
     const command = client.commands.get(interaction.commandName);
     if (!command) return;
 
@@ -205,6 +215,12 @@ client.on(Events.InteractionCreate, async (interaction) => {
       // 📢 공지 작성 모달 → 미리보기
       if (interaction.customId.startsWith('notice_modal:')) {
         await client.commands.get('공지').handleModal(interaction);
+        return;
+      }
+
+      // 🎙️ 임시 음성방 관리 모달 (이름 변경 / 인원 제한)
+      if (interaction.customId.startsWith('tv_modal_')) {
+        await handleVoicePanelModal(interaction);
         return;
       }
 
@@ -342,8 +358,40 @@ client.on(Events.InteractionCreate, async (interaction) => {
     }
   }
 
+  // 유저 셀렉트 메뉴 처리 (임시 음성방 멤버 추방)
+  if (interaction.isUserSelectMenu()) {
+    if (interaction.customId.startsWith('tv_kick_select:')) {
+      try {
+        await handleVoicePanelSelect(interaction);
+      } catch (error) {
+        console.error('임시 음성방 추방 선택 오류:', error);
+        const msg = { content: '❌ 멤버 추방 처리 중 오류가 발생했습니다.', components: [] };
+        const sendErr = interaction.replied || interaction.deferred
+          ? interaction.followUp({ ...msg, ephemeral: true })
+          : interaction.update(msg);
+        await sendErr.catch(() => {});
+      }
+      return;
+    }
+  }
+
   // 버튼 처리 (서버 구성 확인/취소 + 이벤트)
   if (interaction.isButton()) {
+
+    // 🎙️ 임시 음성방 1클릭 버튼 패널
+    if (interaction.customId.startsWith('tv_')) {
+      try {
+        await handleVoicePanelButton(interaction);
+      } catch (error) {
+        console.error('임시 음성방 버튼 오류:', error);
+        const msg = { content: '❌ 음성방 설정 처리 중 오류가 발생했습니다.', ephemeral: true };
+        const sendErr = interaction.replied || interaction.deferred
+          ? interaction.followUp(msg)
+          : interaction.reply(msg);
+        await sendErr.catch(() => {});
+      }
+      return;
+    }
 
     // 📢 공지 미리보기 게시/취소 버튼
     if (interaction.customId.startsWith('notice_post:') || interaction.customId.startsWith('notice_cancel:')) {
@@ -449,6 +497,13 @@ client.on(Events.MessageCreate, async (message) => {
   } catch (error) {
     console.error('Gemini 처리 오류:', error);
   }
+
+  // 🔗 X · 인스타 릴스 · 틱톡 영상 미리보기 자동 복구
+  try {
+    await handleLinkFix(message);
+  } catch (error) {
+    console.error('링크 미리보기 복구 오류:', error);
+  }
 });
 
 // ============================================
@@ -491,6 +546,7 @@ async function shutdown(reason, exitCode = 0) {
     if (stopRequestTimer) clearInterval(stopRequestTimer);
     stopUnifiedPatchScheduler();
     stopLckScheduler();
+    stopFreeGameScheduler();
     stopEventScheduler();
     stopLolTracker();
     stopTracker();

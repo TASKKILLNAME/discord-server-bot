@@ -35,32 +35,68 @@ function saveLckChannels(data) {
   }
 }
 
-function setLckChannel(guildId, discordChannelId, chzzkChannelId, chzzkChannelName) {
+function normalizeSubscriptions(entry) {
+  if (!entry) return [];
+  if (Array.isArray(entry.subscriptions)) return entry.subscriptions.filter((s) => s?.chzzkChannelId);
+  if (entry.chzzkChannelId) return [entry];
+  return [];
+}
+
+function getGuildSubscriptions(guildId) {
+  return normalizeSubscriptions(loadLckChannels()[guildId]);
+}
+
+function addChzzkSubscription(guildId, discordChannelId, chzzkChannelId, chzzkChannelName) {
   const data = loadLckChannels();
-  data[guildId] = {
+  const list = normalizeSubscriptions(data[guildId]).filter((s) => s.chzzkChannelId !== chzzkChannelId);
+  list.push({
     discordChannelId,
     chzzkChannelId,
     chzzkChannelName: chzzkChannelName || 'LCK',
     setAt: new Date().toISOString(),
-  };
+  });
+  data[guildId] = { subscriptions: list };
   saveLckChannels(data);
+  return list;
 }
 
-function removeLckChannel(guildId) {
+function setLckChannel(guildId, discordChannelId, chzzkChannelId, chzzkChannelName) {
+  return addChzzkSubscription(guildId, discordChannelId, chzzkChannelId, chzzkChannelName);
+}
+
+function removeChzzkSubscription(guildId, chzzkChannelId) {
   const data = loadLckChannels();
-  delete data[guildId];
+  if (!chzzkChannelId) {
+    delete data[guildId];
+    saveLckChannels(data);
+    return true;
+  }
+  const prev = normalizeSubscriptions(data[guildId]);
+  const next = prev.filter((s) => s.chzzkChannelId !== chzzkChannelId);
+  if (next.length === prev.length) return false;
+  if (next.length === 0) delete data[guildId];
+  else data[guildId] = { subscriptions: next };
   saveLckChannels(data);
+  return true;
+}
+
+function removeLckChannel(guildId, chzzkChannelId) {
+  return removeChzzkSubscription(guildId, chzzkChannelId);
 }
 
 function getLckChannel(guildId) {
-  return loadLckChannels()[guildId] || null;
+  return getGuildSubscriptions(guildId)[0] || null;
 }
 
 function getAllLckChannels() {
-  return Object.entries(loadLckChannels()).map(([guildId, info]) => ({
-    guildId,
-    ...info,
-  }));
+  const all = loadLckChannels();
+  const out = [];
+  for (const [guildId, entry] of Object.entries(all)) {
+    for (const sub of normalizeSubscriptions(entry)) {
+      out.push({ guildId, ...sub });
+    }
+  }
+  return out;
 }
 
 // ============================================
@@ -77,20 +113,29 @@ function loadLastMatch() {
   return {};
 }
 
-function saveLastMatch(chzzkChannelId, data) {
+function matchStateKey(guildId, chzzkChannelId) {
+  return guildId ? `${guildId}:${chzzkChannelId}` : chzzkChannelId;
+}
+
+function saveLastMatch(key, data) {
   try {
     const dir = path.dirname(LAST_MATCH_FILE);
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
     const all = loadLastMatch();
-    all[chzzkChannelId] = data;
+    all[key] = data;
     fs.writeFileSync(LAST_MATCH_FILE, JSON.stringify(all, null, 2));
   } catch (err) {
     console.error('LCK 매치 데이터 저장 오류:', err);
   }
 }
 
-function getLastMatch(chzzkChannelId) {
-  return loadLastMatch()[chzzkChannelId] || { liveId: null, title: null };
+function getLastMatch(chzzkChannelId, guildId) {
+  const all = loadLastMatch();
+  if (guildId) {
+    const scoped = all[matchStateKey(guildId, chzzkChannelId)];
+    if (scoped) return scoped;
+  }
+  return all[chzzkChannelId] || { liveId: null, title: null };
 }
 
 // ============================================
@@ -189,28 +234,32 @@ function parseTeams(title) {
 // 📣 LCK 알림 전송
 // ============================================
 
-function lckMessage(liveData, teams, chzzkChannelId) {
+function lckMessage(liveData, teams, chzzkChannelId, fallbackChannelName = null) {
   const liveUrl = `https://chzzk.naver.com/live/${chzzkChannelId}`;
   const matchup = teams && teams.length === 2;
+  const channelLabel = liveData.channelName || fallbackChannelName || 'LCK';
+  const eyebrow = matchup
+    ? '● LIVE  ·  CHZZK  ·  LCK 경기 시작'
+    : `● LIVE  ·  CHZZK  ·  ${channelLabel}`;
   return linkCard({
     accent: 0x00ffa3, // 치지직 네온 민트
-    eyebrow: '● LIVE  ·  CHZZK  ·  LCK 경기 시작',
+    eyebrow,
     heading: matchup
       ? `# ${teams[0]}  vs  ${teams[1]}`
-      : `## ${liveData.liveTitle || 'LCK 경기'}`,
+      : `## ${liveData.liveTitle || `${channelLabel} 방송 시작`}`,
     subheading: matchup && liveData.liveTitle ? liveData.liveTitle : null,
     image: chzzkImage(liveData.liveImageUrl),
     meta: [
       `**${(liveData.concurrentUserCount || 0).toLocaleString('ko-KR')}명** 시청 중`,
-      liveData.channelName || 'LCK',
+      channelLabel,
     ],
     submeta: `<t:${unixSeconds(new Date())}:t> 방송 감지`,
     button: { label: '치지직에서 보기', url: liveUrl },
   });
 }
 
-async function sendLckNotification(channel, liveData, teams, chzzkChannelId) {
-  await channel.send(lckMessage(liveData, teams, chzzkChannelId));
+async function sendLckNotification(channel, liveData, teams, chzzkChannelId, fallbackChannelName = null) {
+  await channel.send(lckMessage(liveData, teams, chzzkChannelId, fallbackChannelName));
 }
 
 // ============================================
@@ -242,15 +291,15 @@ async function checkLckLive(client) {
 
     if (!liveData || liveData.status !== 'OPEN') continue;
 
-    const lastMatch = getLastMatch(chzzkChannelId);
+    const lastMatch = getLastMatch(chzzkChannelId, guildId);
 
     // 이미 알림을 보낸 라이브 세션이면 스킵
     if (lastMatch.liveId === liveData.liveId) continue;
 
-    console.log(`🏆 LCK 라이브 감지! (채널: ${chzzkChannelName}, 제목: ${liveData.liveTitle})`);
+    console.log(`🏆 치지직 라이브 감지! (채널: ${chzzkChannelName}, 제목: ${liveData.liveTitle})`);
 
-    // 라이브 ID 저장 (중복 알림 방지)
-    saveLastMatch(chzzkChannelId, {
+    // 라이브 ID 저장 (서버×채널별 중복 알림 방지)
+    saveLastMatch(matchStateKey(guildId, chzzkChannelId), {
       liveId: liveData.liveId,
       title: liveData.liveTitle,
       notifiedAt: new Date().toISOString(),
@@ -263,8 +312,8 @@ async function checkLckLive(client) {
     try {
       const discordChannel = await client.channels.fetch(discordChannelId);
       if (discordChannel) {
-        await sendLckNotification(discordChannel, liveData, teams, chzzkChannelId);
-        console.log(`✅ LCK 알림 전송 완료 (서버: ${guildId})`);
+        await sendLckNotification(discordChannel, liveData, teams, chzzkChannelId, chzzkChannelName);
+        console.log(`✅ 치지직 방송 알림 전송 완료 (서버: ${guildId}, 채널: ${chzzkChannelName || chzzkChannelId})`);
       }
     } catch (err) {
       console.error(`❌ LCK 알림 전송 실패 (서버: ${guildId}):`, err.message);
@@ -277,28 +326,34 @@ async function checkLckLive(client) {
  */
 async function syncCurrentLive() {
   try {
-    const servers = getAllLckChannels();
-    const checkedChannels = new Set();
+    const subscriptions = getAllLckChannels();
+    const fetchedLive = new Map();
 
-    for (const { chzzkChannelId, chzzkChannelName } of servers) {
-      if (!chzzkChannelId || checkedChannels.has(chzzkChannelId)) continue;
-      checkedChannels.add(chzzkChannelId);
+    for (const { guildId, chzzkChannelId, chzzkChannelName } of subscriptions) {
+      if (!chzzkChannelId) continue;
 
-      const liveData = await getLiveDetail(chzzkChannelId);
+      let liveData;
+      if (fetchedLive.has(chzzkChannelId)) {
+        liveData = fetchedLive.get(chzzkChannelId);
+      } else {
+        liveData = await getLiveDetail(chzzkChannelId);
+        fetchedLive.set(chzzkChannelId, liveData);
+      }
+
       if (liveData && liveData.status === 'OPEN' && liveData.liveId) {
-        const lastMatch = getLastMatch(chzzkChannelId);
+        const lastMatch = getLastMatch(chzzkChannelId, guildId);
         if (lastMatch.liveId !== liveData.liveId) {
-          saveLastMatch(chzzkChannelId, {
+          saveLastMatch(matchStateKey(guildId, chzzkChannelId), {
             liveId: liveData.liveId,
             title: liveData.liveTitle,
             notifiedAt: null, // null = 알림 안 보냄 (동기화만)
           });
-          console.log(`📋 LCK 현재 라이브 기록 완료 (알림 없음): ${chzzkChannelName} - ${liveData.liveTitle}`);
+          console.log(`📋 치지직 현재 라이브 기록 완료 (알림 없음): ${chzzkChannelName} - ${liveData.liveTitle}`);
         }
       }
     }
   } catch (err) {
-    console.error('LCK 라이브 동기화 실패:', err.message);
+    console.error('치지직 라이브 동기화 실패:', err.message);
   }
 }
 
@@ -339,6 +394,9 @@ module.exports = {
   searchChzzkChannel,
   getLiveDetail,
   parseTeams,
+  addChzzkSubscription,
+  removeChzzkSubscription,
+  getGuildSubscriptions,
   setLckChannel,
   removeLckChannel,
   getLckChannel,
