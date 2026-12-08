@@ -101,7 +101,7 @@ async function fetchSteamFreeGames() {
         const po = info.price_overview;
         if (!po || po.discount_percent !== 100) continue;
         games.push({
-          key: `steam:${appId}:${new Date().toISOString().slice(0, 7)}`,
+          key: `steam:${appId}`,
           store: 'steam',
           storeLabel: 'STEAM',
           title: info.name || item.name,
@@ -211,19 +211,24 @@ async function checkAndNotifyFreeGames(client) {
       if (!channel) continue;
 
       for (const game of games) {
-        const { rows } = await pool.query(
-          'SELECT 1 FROM free_game_notified WHERE guild_id = $1 AND game_key = $2',
-          [guildId, game.key]
-        );
-        if (rows.length > 0) continue;
+        try {
+          const checkSql = game.store === 'steam'
+            ? "SELECT 1 FROM free_game_notified WHERE guild_id = $1 AND game_key = $2 AND notified_at > NOW() - INTERVAL '30 days'"
+            : 'SELECT 1 FROM free_game_notified WHERE guild_id = $1 AND game_key = $2';
+          const { rows } = await pool.query(checkSql, [guildId, game.key]);
+          if (rows.length > 0) continue;
 
-        await channel.send(freeGameCard(game));
-        await pool.query(
-          `INSERT INTO free_game_notified (guild_id, game_key, notified_at)
-           VALUES ($1, $2, NOW()) ON CONFLICT DO NOTHING`,
-          [guildId, game.key]
-        );
-        console.log(`🎁 무료 게임 알림 전송: [${game.storeLabel}] ${game.title} (서버: ${guildId})`);
+          await channel.send(freeGameCard(game));
+          await pool.query(
+            `INSERT INTO free_game_notified (guild_id, game_key, notified_at)
+             VALUES ($1, $2, NOW())
+             ON CONFLICT (guild_id, game_key) DO UPDATE SET notified_at = NOW()`,
+            [guildId, game.key]
+          );
+          console.log(`🎁 무료 게임 알림 전송: [${game.storeLabel}] ${game.title} (서버: ${guildId})`);
+        } catch (gameErr) {
+          console.error(`무료 게임 개별 알림 실패 (${game.title}, 서버: ${guildId}):`, gameErr.message);
+        }
       }
     } catch (err) {
       console.error(`무료 게임 알림 실패 (서버: ${guildId}):`, err.message);
@@ -239,7 +244,10 @@ async function startFreeGameScheduler(client) {
   scheduledTask = cron.schedule('0 */3 * * *', async () => {
     await checkAndNotifyFreeGames(client);
   });
-  await checkAndNotifyFreeGames(client);
+  // 부팅 블로킹 방지를 위해 초기 체크는 백그라운드로 실행
+  void checkAndNotifyFreeGames(client).catch((err) => {
+    console.error('무료 게임 초기 체크 오류:', err.message);
+  });
 }
 
 function stopFreeGameScheduler() {

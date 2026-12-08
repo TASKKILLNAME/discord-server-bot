@@ -74,6 +74,15 @@ async function handleLinkFix(message) {
   const fixed = extractFixedLinks(message.content);
   if (!fixed.length) return false;
 
+  // 읽기 전용 채널 등 메시지 전송 권한이 없는 곳에서는 조용히 건너뛴다
+  const botPerms = message.channel.permissionsFor?.(message.guild.members?.me);
+  const sendPerm = message.channel.isThread?.()
+    ? PermissionFlagsBits.SendMessagesInThreads
+    : PermissionFlagsBits.SendMessages;
+  if (botPerms && !botPerms.has(sendPerm)) {
+    return false;
+  }
+
   const lines = fixed.map((item) => `[${item.label}](${item.url})`);
   await message.reply({
     content: lines.join('\n'),
@@ -81,9 +90,7 @@ async function handleLinkFix(message) {
   });
 
   // 봇에 메시지 관리 권한이 있으면 깨진 원본 임베드를 숨겨 중복 표시를 막는다
-  const canSuppress = message.channel
-    .permissionsFor?.(message.guild.members?.me)
-    ?.has?.(PermissionFlagsBits.ManageMessages);
+  const canSuppress = botPerms?.has?.(PermissionFlagsBits.ManageMessages);
   if (canSuppress && typeof message.suppressEmbeds === 'function') {
     await message.suppressEmbeds(true).catch(() => {});
   }

@@ -283,7 +283,10 @@ async function lockTempChannel(channel, botId) {
     await channel.permissionOverwrites.edit(ow.id, { Connect: false }, { type: ow.type });
     locked.add(ow.id);
   }
-  if (state) state.lockedIds = [...locked];
+  if (state) {
+    state.lockedIds = [...locked];
+    state.locked = true;
+  }
   return [...locked];
 }
 
@@ -297,7 +300,10 @@ async function unlockTempChannel(channel) {
     if (!ow) continue;
     await channel.permissionOverwrites.edit(id, { Connect: true }, { type: ow.type });
   }
-  if (state) state.lockedIds = [];
+  if (state) {
+    state.lockedIds = [];
+    state.locked = false;
+  }
 }
 
 /** 방장이 직접 초대/추방한 사람은 잠금 해제 시 되돌리지 않는다. */

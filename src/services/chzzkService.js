@@ -132,8 +132,7 @@ function saveLastMatch(key, data) {
 function getLastMatch(chzzkChannelId, guildId) {
   const all = loadLastMatch();
   if (guildId) {
-    const scoped = all[matchStateKey(guildId, chzzkChannelId)];
-    if (scoped) return scoped;
+    return all[matchStateKey(guildId, chzzkChannelId)] || { liveId: null, title: null };
   }
   return all[chzzkChannelId] || { liveId: null, title: null };
 }
@@ -167,6 +166,34 @@ async function searchChzzkChannel(keyword) {
   } catch (err) {
     console.error('Chzzk 채널 검색 실패:', err.message);
     return [];
+  }
+}
+
+/**
+ * Chzzk 채널 기본 정보 조회 (오프라인 채널 존재 여부 확인용)
+ */
+async function getChannelInfo(chzzkChannelId) {
+  try {
+    const response = await axios.get(
+      `${CHZZK_API}/service/v1/channels/${encodeURIComponent(chzzkChannelId)}`,
+      {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36',
+        },
+        timeout: 10000,
+      }
+    );
+    const content = response.data?.content;
+    if (!content?.channelId) return null;
+    return {
+      channelId: content.channelId,
+      channelName: content.channelName || content.channelId,
+      openLive: Boolean(content.openLive),
+    };
+  } catch (err) {
+    if (err.response?.status === 404) return null;
+    console.error(`Chzzk 채널 정보 조회 실패 (${chzzkChannelId}):`, err.message);
+    return null;
   }
 }
 
@@ -205,6 +232,13 @@ async function getLiveDetail(chzzkChannelId) {
     console.error(`Chzzk 라이브 정보 가져오기 실패 (${chzzkChannelId}):`, err.message);
     return null;
   }
+}
+
+const OFFICIAL_LCK_CHANNEL_ID = '9381e7d6816e6d915a4b113c0c79c741';
+
+function isLckChannel(chzzkChannelId, chzzkChannelName, liveChannelName) {
+  if (chzzkChannelId === OFFICIAL_LCK_CHANNEL_ID) return true;
+  return /\blck\b/i.test(String(chzzkChannelName || '')) || /\blck\b/i.test(String(liveChannelName || ''));
 }
 
 // ============================================
@@ -305,8 +339,10 @@ async function checkLckLive(client) {
       notifiedAt: new Date().toISOString(),
     });
 
-    // 팀 파싱
-    const teams = parseTeams(liveData.liveTitle);
+    // 팀 파싱은 LCK 채널에만 적용 (일반 스트리머의 'T1 vs GenG 같이보기' 오인 방지)
+    const teams = isLckChannel(chzzkChannelId, chzzkChannelName, liveData.channelName)
+      ? parseTeams(liveData.liveTitle)
+      : null;
 
     // Discord 알림 전송
     try {
@@ -392,7 +428,9 @@ module.exports = {
   stopLckScheduler,
   checkLckLive,
   searchChzzkChannel,
+  getChannelInfo,
   getLiveDetail,
+  isLckChannel,
   parseTeams,
   addChzzkSubscription,
   removeChzzkSubscription,

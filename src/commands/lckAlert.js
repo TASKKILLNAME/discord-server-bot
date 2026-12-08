@@ -10,6 +10,7 @@ const {
   removeChzzkSubscription,
   getGuildSubscriptions,
   searchChzzkChannel,
+  getChannelInfo,
   getLiveDetail,
 } = require('../services/chzzkService');
 
@@ -117,14 +118,25 @@ module.exports = {
     const chzzkChannelId = extractChzzkId(interaction.options.getString('치지직채널id'));
 
     const liveData = await getLiveDetail(chzzkChannelId);
-    let channelName = chzzkChannelId;
+    let channelName = null;
 
     if (liveData) {
       channelName = liveData.channelName || chzzkChannelId;
     } else {
-      const searchResults = await searchChzzkChannel(chzzkChannelId.substring(0, 8));
-      const found = searchResults.find((ch) => ch.channelId === chzzkChannelId);
-      if (found) channelName = found.channelName;
+      const info = await getChannelInfo(chzzkChannelId);
+      if (info) {
+        channelName = info.channelName;
+      } else {
+        const searchResults = await searchChzzkChannel(chzzkChannelId.substring(0, 8));
+        const found = searchResults.find((ch) => ch.channelId === chzzkChannelId);
+        if (found) channelName = found.channelName;
+      }
+    }
+
+    if (!channelName) {
+      return interaction.editReply({
+        content: `❌ \`${chzzkChannelId}\` 치지직 채널을 찾을 수 없어요. \`/lck알림 검색\`으로 정확한 채널 ID를 확인해 주세요.`,
+      });
     }
 
     const list = addChzzkSubscription(interaction.guild.id, discordChannel.id, chzzkChannelId, channelName);

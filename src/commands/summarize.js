@@ -23,13 +23,14 @@ function formatTranscript(messages) {
 }
 
 function buildSummaryCard({ channelName, count, summary, scopeLabel }) {
+  const safeSummary = String(summary || '').trim().slice(0, 3_500) || '요약할 내용을 정리하지 못했어요.';
   const container = new ContainerBuilder()
     .setAccentColor(0x4285f4)
     .addTextDisplayComponents(
       new TextDisplayBuilder().setContent(`-# CHAT SUMMARY  ·  #${channelName}\n## 밀린 대화 요약`)
     )
     .addSeparatorComponents(new SeparatorBuilder().setSpacing(SeparatorSpacingSize.Small).setDivider(true))
-    .addTextDisplayComponents(new TextDisplayBuilder().setContent(summary))
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(safeSummary))
     .addSeparatorComponents(new SeparatorBuilder().setSpacing(SeparatorSpacingSize.Small).setDivider(true))
     .addTextDisplayComponents(
       new TextDisplayBuilder().setContent(`-# ${scopeLabel} · 메시지 ${count}개 기준 · 나에게만 표시`)

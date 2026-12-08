@@ -6,6 +6,7 @@ const {
   SeparatorSpacingSize,
   TextDisplayBuilder,
 } = require('discord.js');
+const { isPrivateRoom } = require('./privateRoomService');
 
 // ============================================
 // 채널별 고정 사용법 · #공지 명령어 모음 단일 소스
@@ -174,13 +175,15 @@ async function syncGuildGuides(guild, { createIfMissing = false, botId } = {}) {
   const channels = await guild.channels.fetch();
 
   for (const def of GUIDE_DEFS) {
-    const channel = [...channels.values()].find(
+    // 숨김 단톡방 안에 동명 채널이 있더라도 건드리지 않고, 공개 채널 후보만 대상으로 삼는다
+    const candidates = [...channels.values()].filter(
       (ch) =>
         ch &&
         ch.name === def.channelName &&
-        (ch.type === ChannelType.GuildText || ch.type === ChannelType.GuildAnnouncement)
+        (ch.type === ChannelType.GuildText || ch.type === ChannelType.GuildAnnouncement) &&
+        !(ch.parent && isPrivateRoom(guild, ch.parent))
     );
-    if (!channel) {
+    if (!candidates.length) {
       result.skipped.push(def.channelName);
       continue;
     }
@@ -188,20 +191,25 @@ async function syncGuildGuides(guild, { createIfMissing = false, botId } = {}) {
     const payload = buildGuideCard(def);
     const desiredSig = extractTextSignature(payload.components);
 
-    let pinned = [];
-    try {
-      pinned = await fetchPinnedMessages(channel);
-    } catch (err) {
-      console.error(`고정 메시지 조회 실패 (#${def.channelName}):`, err.message);
-      result.skipped.push(def.channelName);
-      continue;
+    let existing = null;
+    for (const candidate of candidates) {
+      let pinned = [];
+      try {
+        pinned = await fetchPinnedMessages(candidate);
+      } catch (err) {
+        console.error(`고정 메시지 조회 실패 (#${def.channelName}):`, err.message);
+        continue;
+      }
+      const match = pinned.find((msg) => {
+        if (!msg?.author?.bot) return false;
+        if (botId && msg.author.id !== botId) return false;
+        return extractTextSignature(msg.components).includes(def.matchTitle);
+      });
+      if (match) {
+        existing = match;
+        break;
+      }
     }
-
-    const existing = pinned.find((msg) => {
-      if (!msg?.author?.bot) return false;
-      if (botId && msg.author.id !== botId) return false;
-      return extractTextSignature(msg.components).includes(def.matchTitle);
-    });
 
     if (existing) {
       const currentSig = extractTextSignature(existing.components);
@@ -215,7 +223,7 @@ async function syncGuildGuides(guild, { createIfMissing = false, botId } = {}) {
     }
 
     if (createIfMissing) {
-      const sent = await channel.send(payload);
+      const sent = await candidates[0].send(payload);
       await sent.pin().catch(() => {});
       result.created.push(def.channelName);
     } else {

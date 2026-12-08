@@ -2,6 +2,7 @@ const {
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
+  ChannelType,
   ContainerBuilder,
   MessageFlags,
   ModalBuilder,
@@ -15,6 +16,7 @@ const {
   UserSelectMenuBuilder,
 } = require('discord.js');
 const {
+  TRIGGER_NAME,
   activeTempChannels,
   isRoomOwner,
   isTempChannel,
@@ -26,6 +28,33 @@ const {
 const { isPrivateRoom } = require('./privateRoomService');
 
 const GUEST_INVITE_MAX_AGE = 24 * 60 * 60;
+const GUEST_INVITE_MAX_USES = 5;
+const GUEST_INVITE_COOLDOWN_MS = 30_000;
+const PREFERRED_PUBLIC_VOICE_NAMES = ['게임 음성', '자유 음성'];
+const guestInviteCooldowns = new Map(); // `${guildId}:${userId}` -> timestamp
+
+function isPermanentPublicVoiceChannel(guild, ch) {
+  if (!ch || ch.type !== ChannelType.GuildVoice) return false;
+  if (ch.name === TRIGGER_NAME) return false;
+  if (isTempChannel(ch.id)) return false;
+  if (ch.parent && isPrivateRoom(guild, ch.parent)) return false;
+  const everyonePerms = ch.permissionsFor?.(guild.roles?.everyone);
+  if (!everyonePerms) return false;
+  return everyonePerms.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.Connect]);
+}
+
+function pickPermanentPublicVoiceChannel(guild) {
+  const channels = [...(guild?.channels?.cache?.values?.() ?? [])];
+  for (const preferred of PREFERRED_PUBLIC_VOICE_NAMES) {
+    const match = channels.find((c) => c.name === preferred && isPermanentPublicVoiceChannel(guild, c));
+    if (match) return match;
+  }
+  return channels.find((c) => isPermanentPublicVoiceChannel(guild, c)) || null;
+}
+
+function resetPanelCooldownsForTests() {
+  guestInviteCooldowns.clear();
+}
 
 function buildVoicePanel(channel, ownerName, { locked = false } = {}) {
   const limitText = channel.userLimit > 0 ? `${channel.userLimit}명` : '무제한';
@@ -98,7 +127,7 @@ async function handleVoicePanelButton(interaction) {
   const { channel, channelId, state, error } = getManagedTempChannel(interaction);
   if (error) return interaction.reply({ content: error, ephemeral: true });
 
-  // 게스트 초대는 공개 임시 방 안에 있는 멤버(또는 방장·운영진) 누구나 가능
+  // 게스트 초대는 공개 임시 방 안에 있는 정식 초대 권한 멤버(또는 방장·운영진)만 가능
   if (action === 'tv_guest') {
     const inRoom = interaction.member?.voice?.channelId === channelId;
     if (!inRoom && !canManageRoom(channelId, interaction.member)) {
@@ -110,20 +139,53 @@ async function handleVoicePanelButton(interaction) {
     if (state?.locked) {
       return interaction.reply({ content: '방이 잠겨 있어서 게스트가 들어올 수 없어요. 먼저 잠금을 해제해 주세요.', ephemeral: true });
     }
-    const botPerms = channel.permissionsFor?.(interaction.guild.members.me);
+
+    // 임시 음성방은 비면 15초 뒤 삭제되므로 상설 공개 음성 채널(예: 게임 음성)을 대상으로 발급한다
+    const inviteTarget = pickPermanentPublicVoiceChannel(interaction.guild);
+    if (!inviteTarget) {
+      return interaction.reply({
+        content: '게스트를 초대할 상설 공개 음성 채널(`게임 음성` 등)을 찾지 못했어요. `/게스트초대`를 이용해 주세요.',
+        ephemeral: true,
+      });
+    }
+
+    // 호출자의 초대 코드 생성 권한 확인 (임시 게스트나 권한 없는 멤버의 무제한 발급 차단)
+    const callerPerms = inviteTarget.permissionsFor?.(interaction.member);
+    if (!callerPerms?.has(PermissionFlagsBits.CreateInstantInvite) && !isStaff(interaction.member)) {
+      return interaction.reply({
+        content: '초대 코드 만들기 권한이 있는 서버 멤버만 게스트 초대 링크를 발급할 수 있어요.',
+        ephemeral: true,
+      });
+    }
+
+    const botPerms = inviteTarget.permissionsFor?.(interaction.guild.members.me);
     if (!botPerms?.has(PermissionFlagsBits.CreateInstantInvite)) {
       return interaction.reply({ content: '봇에 초대 코드 만들기 권한이 없어요.', ephemeral: true });
     }
-    const invite = await channel.createInvite({
+
+    const cooldownKey = `${interaction.guild.id}:${interaction.member.id}`;
+    const now = Date.now();
+    const lastUsed = guestInviteCooldowns.get(cooldownKey) || 0;
+    if (now - lastUsed < GUEST_INVITE_COOLDOWN_MS) {
+      const waitSec = Math.ceil((GUEST_INVITE_COOLDOWN_MS - (now - lastUsed)) / 1000);
+      return interaction.reply({
+        content: `게스트 초대 링크는 ${waitSec}초 뒤에 다시 발급할 수 있어요.`,
+        ephemeral: true,
+      });
+    }
+
+    const invite = await inviteTarget.createInvite({
       temporary: true,
       maxAge: GUEST_INVITE_MAX_AGE,
-      maxUses: 0,
+      maxUses: GUEST_INVITE_MAX_USES,
       unique: true,
       reason: `임시 음성방 게스트 초대 (${interaction.user.tag})`,
     });
-    const expiresUnix = Math.floor(Date.now() / 1000) + GUEST_INVITE_MAX_AGE;
+    guestInviteCooldowns.set(cooldownKey, now);
+
+    const expiresUnix = Math.floor(now / 1000) + GUEST_INVITE_MAX_AGE;
     return interaction.reply({
-      content: `**${channel.name}** 게스트 초대 링크 (24시간 · <t:${expiresUnix}:R> 만료 · 퇴장 시 서버 자동 퇴장)\n${invite.url}`,
+      content: `**${inviteTarget.name}** 게스트 초대 링크 (최대 ${GUEST_INVITE_MAX_USES}명 · 24시간 · <t:${expiresUnix}:R> 만료 · 퇴장 시 서버 자동 퇴장)\n${invite.url}`,
       ephemeral: true,
       allowedMentions: { parse: [] },
     });
@@ -171,14 +233,15 @@ async function handleVoicePanelButton(interaction) {
   }
 
   if (action === 'tv_lock') {
+    // 멤버 overwrite가 많은 방에서도 3초 버튼 응답 타임아웃에 걸리지 않도록 먼저 deferUpdate
+    await interaction.deferUpdate();
     const nextLocked = !Boolean(state?.locked);
     if (nextLocked) {
       await lockTempChannel(channel, interaction.guild.members.me?.id);
     } else {
       await unlockTempChannel(channel);
     }
-    if (state) state.locked = nextLocked;
-    return interaction.update(buildVoicePanel(channel, state?.ownerName || '방장', { locked: nextLocked }));
+    return interaction.editReply(buildVoicePanel(channel, state?.ownerName || '방장', { locked: nextLocked }));
   }
 
   if (action === 'tv_kick') {
@@ -262,7 +325,10 @@ async function handleVoicePanelSelect(interaction) {
 module.exports = {
   buildVoicePanel,
   sendVoicePanel,
+  refreshPanelMessage,
+  pickPermanentPublicVoiceChannel,
   handleVoicePanelButton,
   handleVoicePanelModal,
   handleVoicePanelSelect,
+  resetPanelCooldownsForTests,
 };

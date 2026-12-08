@@ -14,6 +14,7 @@ const {
   forgetLocked,
 } = require('../services/tempVoiceService');
 const { isPrivateRoom, invitedMemberIds } = require('../services/privateRoomService');
+const { refreshPanelMessage } = require('../services/tempVoicePanel');
 
 module.exports = {
   data: new SlashCommandBuilder()
@@ -102,6 +103,7 @@ module.exports = {
   async rename(interaction, channel) {
     const name = interaction.options.getString('이름');
     await channel.setName(`🔊 ${name}`);
+    await refreshPanelMessage(channel);
     await interaction.reply({
       content: `✅ 방 이름이 **${name}**으로 변경됐어요!`,
       ephemeral: true,
@@ -111,6 +113,7 @@ module.exports = {
   async setLimit(interaction, channel) {
     const limit = interaction.options.getInteger('인원');
     await channel.setUserLimit(limit);
+    await refreshPanelMessage(channel);
     await interaction.reply({
       content: limit === 0
         ? '✅ 인원 제한이 해제됐어요!'
@@ -121,6 +124,7 @@ module.exports = {
 
   async lock(interaction, channel) {
     await lockTempChannel(channel, interaction.guild.members.me?.id);
+    await refreshPanelMessage(channel);
     await interaction.reply({
       content: '🔒 방이 잠겼어요! `/방설정 초대`로 유저를 초대할 수 있어요.',
       ephemeral: true,
@@ -129,6 +133,7 @@ module.exports = {
 
   async unlock(interaction, channel) {
     await unlockTempChannel(channel);
+    await refreshPanelMessage(channel);
     await interaction.reply({
       content: '🔓 방이 공개됐어요!',
       ephemeral: true,

@@ -312,8 +312,8 @@ async function summarizeChatLines({ guildId, userId, channelName, lines, now = D
     return { error: 'GEMINI_API_KEY가 설정되지 않아 요약할 수 없어요.' };
   }
   const key = `${guildId}:${userId}`;
-  const lastAt = summaryCooldowns.get(key) || 0;
-  if (now - lastAt < SUMMARY_COOLDOWN_MS) {
+  const lastAt = summaryCooldowns.get(key);
+  if (lastAt !== undefined && now - lastAt < SUMMARY_COOLDOWN_MS) {
     const waitSec = Math.ceil((SUMMARY_COOLDOWN_MS - (now - lastAt)) / 1000);
     return { error: `${waitSec}초 뒤에 다시 요약해 주세요.` };
   }
@@ -324,9 +324,6 @@ async function summarizeChatLines({ guildId, userId, channelName, lines, now = D
   }
 
   const transcript = lines.join('\n').slice(0, 6_000);
-  summaryCooldowns.set(key, now);
-  dailyUsage.set(usageKey, used + 1);
-
   const { text, model } = await callGemini({
     history: [],
     systemInstruction: SUMMARY_SYSTEM_INSTRUCTION,
@@ -335,7 +332,16 @@ async function summarizeChatLines({ guildId, userId, channelName, lines, now = D
     temperature: 0.4,
   });
 
-  return { text: sanitizeOutput(text), model };
+  const clean = sanitizeOutput(text).slice(0, 3_500).trim();
+  if (!clean) {
+    return { error: '요약 결과를 생성하지 못했어요. 잠시 뒤 다시 시도해 주세요.' };
+  }
+
+  // API 호출이 정상 응답을 반환한 경우에만 쿨다운과 일일 사용량을 차감한다
+  summaryCooldowns.set(key, now);
+  dailyUsage.set(usageKey, used + 1);
+
+  return { text: clean, model };
 }
 
 function resetRuntimeStateForTests() {
