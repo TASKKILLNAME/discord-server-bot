@@ -103,6 +103,7 @@ const {
 } = require('./services/tempVoicePanel');
 const { handleLinkFix } = require('./services/linkFixerService');
 const { startFreeGameScheduler, stopFreeGameScheduler } = require('./services/freeGamesService');
+const { syncChannelGuides } = require('./services/channelGuides');
 
 // ============================================
 // 클라이언트 설정
@@ -165,6 +166,9 @@ client.once(Events.ClientReady, async (c) => {
 
     // 에픽 · 스팀 100% 무료 게임 배포 알림 스케줄러 시작
     await startFreeGameScheduler(client);
+
+    // #공지 명령어 모음 및 채널별 고정 사용법 카드 자동 동기화 (기존 고정 메시지만 최신화)
+    await syncChannelGuides(client);
 
     // 이벤트 알림 스케줄러 시작
     startEventScheduler(client);

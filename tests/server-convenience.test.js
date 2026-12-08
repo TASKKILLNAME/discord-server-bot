@@ -478,3 +478,68 @@ test('채팅 요약: /요약 및 여기서부터 요약이 봇 메시지 제외 
   assert.equal(ctxEdited.flags & MessageFlags.IsComponentsV2, MessageFlags.IsComponentsV2);
   assert.match(textOf(ctxEdited), /선택한 메시지 이후/);
 });
+
+// ============================================
+// 6. 채널별 고정 사용법 · #공지 명령어 모음 자동 동기화
+// ============================================
+test('채널 안내 동기화: 변경된 고정 메시지는 제자리 수정하고, 동일한 메시지는 API 재호출을 건너뛴다', async () => {
+  const { ChannelType } = require('discord.js');
+  const { GUIDE_DEFS, buildGuideCard, syncGuildGuides } = require('../src/services/channelGuides');
+
+  assert.deepEqual(
+    GUIDE_DEFS.map((d) => d.channelName),
+    ['공지', '게임-정보', '봇-음악', '제미나이']
+  );
+
+  let noticeEdits = 0;
+  let geminiEdits = 0;
+  const freshGemini = buildGuideCard(GUIDE_DEFS.find((d) => d.channelName === '제미나이'));
+
+  const oldNoticeMsg = {
+    author: { id: 'bot-1', bot: true },
+    components: [{ type: 17, components: [{ type: 10, content: '-# NOTICE\n## 서버 봇 명령어 모음' }, { type: 10, content: '구버전 내용' }] }],
+    edit: async (payload) => {
+      noticeEdits += 1;
+      oldNoticeMsg.components = payload.components;
+    },
+  };
+  const sameGeminiMsg = {
+    author: { id: 'bot-1', bot: true },
+    components: freshGemini.components,
+    edit: async () => { geminiEdits += 1; },
+  };
+  const otherAnnouncement = {
+    author: { id: 'bot-1', bot: true },
+    components: [{ type: 17, components: [{ type: 10, content: '## 일반 공지사항' }] }],
+    edit: async () => { throw new Error('다른 공지 메시지는 건드리면 안 된다'); },
+  };
+
+  const mockGuild = {
+    channels: {
+      fetch: async () => new Map([
+        ['c-notice', {
+          name: '공지',
+          type: ChannelType.GuildText,
+          messages: { fetchPins: async () => ({ items: [{ message: otherAnnouncement }, { message: oldNoticeMsg }] }) },
+        }],
+        ['c-gemini', {
+          name: '제미나이',
+          type: ChannelType.GuildText,
+          messages: { fetchPins: async () => ({ items: [{ message: sameGeminiMsg }] }) },
+        }],
+      ]),
+    },
+  };
+
+  const first = await syncGuildGuides(mockGuild, { createIfMissing: false, botId: 'bot-1' });
+  assert.deepEqual(first.updated, ['공지']);
+  assert.deepEqual(first.unchanged, ['제미나이']);
+  assert.equal(noticeEdits, 1);
+  assert.equal(geminiEdits, 0);
+
+  // 두 번째 실행 시 이미 최신화됐으므로 추가 수정 0회
+  const second = await syncGuildGuides(mockGuild, { createIfMissing: false, botId: 'bot-1' });
+  assert.deepEqual(second.updated, []);
+  assert.deepEqual(second.unchanged, ['공지', '제미나이']);
+  assert.equal(noticeEdits, 1);
+});
