@@ -3,47 +3,84 @@ const {
   PermissionFlagsBits,
   EmbedBuilder,
   ChannelType,
+  InteractionContextType,
 } = require('discord.js');
 const {
-  setLckChannel,
-  removeLckChannel,
-  getLckChannel,
+  addChzzkSubscription,
+  removeChzzkSubscription,
+  getGuildSubscriptions,
   searchChzzkChannel,
+  getChannelInfo,
   getLiveDetail,
 } = require('../services/chzzkService');
+
+function extractChzzkId(raw) {
+  const trimmed = String(raw || '').trim();
+  const urlMatch = trimmed.match(/chzzk\.naver\.com\/(?:live\/)?([a-f0-9]+)/i);
+  return urlMatch ? urlMatch[1] : trimmed;
+}
 
 module.exports = {
   data: new SlashCommandBuilder()
     .setName('lck알림')
-    .setDescription('치지직(Chzzk) LCK 경기 시작 알림 관련 명령어')
-    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+    .setDescription('치지직(Chzzk) LCK 및 스트리머 방송 시작 알림 (다중 등록 지원)')
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+    .setContexts(InteractionContextType.Guild)
     .addSubcommand((sub) =>
       sub
         .setName('설정')
-        .setDescription('LCK 알림을 받을 Discord 채널과 치지직 채널 ID를 설정합니다')
+        .setDescription('치지직 방송 알림을 추가/수정합니다 (여러 스트리머 등록 가능)')
         .addChannelOption((opt) =>
           opt
             .setName('알림채널')
-            .setDescription('LCK 경기 시작 알림을 받을 Discord 채널')
+            .setDescription('방송 시작 알림을 받을 Discord 채널')
             .setRequired(true)
             .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)
         )
         .addStringOption((opt) =>
           opt
             .setName('치지직채널id')
-            .setDescription('모니터링할 치지직 채널 ID (예: 6de30a64ffd940a23eca8a3eded2b60b)')
+            .setDescription('치지직 채널 ID 또는 URL (예: 9381e7d6816e6d915a44a13c0195b202)')
+            .setRequired(true)
+        )
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName('추가')
+        .setDescription('치지직 스트리머 방송 알림을 추가로 등록합니다')
+        .addChannelOption((opt) =>
+          opt
+            .setName('알림채널')
+            .setDescription('방송 시작 알림을 받을 Discord 채널')
+            .setRequired(true)
+            .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)
+        )
+        .addStringOption((opt) =>
+          opt
+            .setName('치지직채널id')
+            .setDescription('치지직 채널 ID 또는 URL')
             .setRequired(true)
         )
     )
     .addSubcommand((sub) =>
       sub
         .setName('해제')
-        .setDescription('LCK 경기 시작 알림을 해제합니다')
+        .setDescription('치지직 방송 알림을 해제합니다 (ID 생략 시 전체 해제)')
+        .addStringOption((opt) =>
+          opt
+            .setName('치지직채널id')
+            .setDescription('해제할 치지직 채널 ID (비워두면 이 서버의 모든 치지직 알림 해제)')
+        )
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName('목록')
+        .setDescription('등록된 모든 치지직 방송 알림 목록과 라이브 상태를 확인합니다')
     )
     .addSubcommand((sub) =>
       sub
         .setName('상태')
-        .setDescription('LCK 알림 설정 상태 및 현재 방송 여부를 확인합니다')
+        .setDescription('치지직 방송 알림 설정 상태 및 현재 방송 여부를 확인합니다')
     )
     .addSubcommand((sub) =>
       sub
@@ -52,7 +89,7 @@ module.exports = {
         .addStringOption((opt) =>
           opt
             .setName('검색어')
-            .setDescription('검색할 채널 이름 (예: LCK, T1, 한화생명)')
+            .setDescription('검색할 채널 이름 (예: LCK, 페이커, 침착맨)')
             .setRequired(true)
         )
     ),
@@ -61,173 +98,146 @@ module.exports = {
     const subcommand = interaction.options.getSubcommand();
 
     switch (subcommand) {
-      case '설정': return this.setup(interaction);
-      case '해제': return this.remove(interaction);
-      case '상태': return this.status(interaction);
-      case '검색': return this.search(interaction);
+      case '설정':
+      case '추가':
+        return this.setup(interaction);
+      case '해제':
+        return this.remove(interaction);
+      case '목록':
+      case '상태':
+        return this.status(interaction);
+      case '검색':
+        return this.search(interaction);
     }
   },
 
-  // ============================================
-  // ⚙️ LCK 알림 설정
-  // ============================================
   async setup(interaction) {
     await interaction.deferReply({ ephemeral: true });
 
     const discordChannel = interaction.options.getChannel('알림채널');
-    let chzzkChannelId = interaction.options.getString('치지직채널id').trim();
+    const chzzkChannelId = extractChzzkId(interaction.options.getString('치지직채널id'));
 
-    // URL에서 채널 ID만 추출 (https://chzzk.naver.com/live/XXXX 형태 처리)
-    const urlMatch = chzzkChannelId.match(/chzzk\.naver\.com\/(?:live\/)?([a-f0-9]+)/i);
-    if (urlMatch) {
-      chzzkChannelId = urlMatch[1];
-    }
-
-    // 채널 유효성 검사
     const liveData = await getLiveDetail(chzzkChannelId);
-    let channelName = chzzkChannelId;
+    let channelName = null;
 
     if (liveData) {
       channelName = liveData.channelName || chzzkChannelId;
     } else {
-      // 채널 자체 정보 검색으로 이름 확인 시도
-      const searchResults = await searchChzzkChannel(chzzkChannelId.substring(0, 8));
-      const found = searchResults.find((ch) => ch.channelId === chzzkChannelId);
-      if (found) channelName = found.channelName;
+      const info = await getChannelInfo(chzzkChannelId);
+      if (info) {
+        channelName = info.channelName;
+      } else {
+        const searchResults = await searchChzzkChannel(chzzkChannelId.substring(0, 8));
+        const found = searchResults.find((ch) => ch.channelId === chzzkChannelId);
+        if (found) channelName = found.channelName;
+      }
     }
 
-    setLckChannel(interaction.guild.id, discordChannel.id, chzzkChannelId, channelName);
+    if (!channelName) {
+      return interaction.editReply({
+        content: `❌ \`${chzzkChannelId}\` 치지직 채널을 찾을 수 없어요. \`/lck알림 검색\`으로 정확한 채널 ID를 확인해 주세요.`,
+      });
+    }
 
+    const list = addChzzkSubscription(interaction.guild.id, discordChannel.id, chzzkChannelId, channelName);
     const isLive = liveData?.status === 'OPEN';
 
     await interaction.editReply({
       embeds: [
         new EmbedBuilder()
-          .setTitle('✅ LCK 알림 설정 완료')
+          .setTitle('✅ 치지직 방송 알림 등록 완료')
           .setDescription(
-            `${discordChannel} 채널에서 LCK 경기 시작 알림을 받습니다.\n\n` +
-            `치지직 채널: **${channelName}**\n` +
-            `채널 ID: \`${chzzkChannelId}\`\n` +
-            `현재 방송 상태: ${isLive ? '🔴 라이브 중' : '⚫ 방송 없음'}\n\n` +
-            '경기가 시작되면 자동으로 알림이 전송됩니다!'
+            `${discordChannel} 채널에서 **${channelName}** 방송 시작 알림을 받습니다.\n\n` +
+              `채널 ID: \`${chzzkChannelId}\`\n` +
+              `현재 방송 상태: ${isLive ? '🔴 라이브 중' : '⚫ 방송 없음'}\n` +
+              `이 서버 총 등록 수: **${list.length}개** (\`/lck알림 목록\`으로 전체 확인)`
           )
-          .setColor(0x003087)
+          .setColor(0x00ffa3)
           .setTimestamp(),
       ],
     });
   },
 
-  // ============================================
-  // 🔇 LCK 알림 해제
-  // ============================================
   async remove(interaction) {
-    const config = getLckChannel(interaction.guild.id);
-
-    if (!config) {
+    const list = getGuildSubscriptions(interaction.guild.id);
+    if (!list.length) {
       return interaction.reply({
-        content: '❌ 이 서버에 LCK 알림이 설정되어 있지 않습니다.',
+        content: '❌ 이 서버에 등록된 치지직 방송 알림이 없습니다.',
         ephemeral: true,
       });
     }
 
-    removeLckChannel(interaction.guild.id);
-    await interaction.reply({
-      content: '✅ LCK 경기 시작 알림이 해제되었습니다.',
+    const rawId = interaction.options.getString('치지직채널id');
+    if (!rawId) {
+      removeChzzkSubscription(interaction.guild.id);
+      return interaction.reply({
+        content: `✅ 등록된 치지직 방송 알림 ${list.length}건을 모두 해제했습니다.`,
+        ephemeral: true,
+      });
+    }
+
+    const targetId = extractChzzkId(rawId);
+    const removed = removeChzzkSubscription(interaction.guild.id, targetId);
+    if (!removed) {
+      return interaction.reply({
+        content: `❌ \`${targetId}\` 채널은 등록되어 있지 않습니다. \`/lck알림 목록\`에서 ID를 확인하세요.`,
+        ephemeral: true,
+      });
+    }
+
+    return interaction.reply({
+      content: `✅ \`${targetId}\` 치지직 방송 알림을 해제했습니다.`,
       ephemeral: true,
     });
   },
 
-  // ============================================
-  // 📊 LCK 알림 상태
-  // ============================================
   async status(interaction) {
     await interaction.deferReply({ ephemeral: true });
 
-    const config = getLckChannel(interaction.guild.id);
-
-    if (!config) {
+    const subs = getGuildSubscriptions(interaction.guild.id);
+    if (!subs.length) {
       return interaction.editReply({
         embeds: [
           new EmbedBuilder()
-            .setTitle('📊 LCK 알림 상태')
-            .setDescription('❌ LCK 알림이 설정되지 않았습니다.\n`/lck알림 설정` 명령어로 설정하세요.')
+            .setTitle('치지직 방송 알림 목록')
+            .setDescription('등록된 방송 알림이 없습니다.\n`/lck알림 추가`로 LCK나 스트리머를 등록해 보세요.')
             .setColor(0x5865f2),
         ],
       });
     }
 
-    let liveStatus = '⚫ 확인 중...';
-    let liveTitle = '';
-
-    try {
-      const liveData = await getLiveDetail(config.chzzkChannelId);
-      if (liveData) {
-        if (liveData.status === 'OPEN') {
-          liveStatus = `🔴 라이브 중 (${liveData.concurrentUserCount.toLocaleString('ko-KR')}명 시청)`;
-          liveTitle = liveData.liveTitle || '';
-        } else {
-          liveStatus = '⚫ 방송 없음';
+    const fields = [];
+    for (const sub of subs) {
+      let liveStatus = '⚫ 방송 없음';
+      try {
+        const liveData = await getLiveDetail(sub.chzzkChannelId);
+        if (liveData?.status === 'OPEN') {
+          liveStatus = `🔴 라이브 중 (${(liveData.concurrentUserCount || 0).toLocaleString('ko-KR')}명) — ${liveData.liveTitle || ''}`;
         }
-      } else {
-        liveStatus = '❓ 채널 정보 없음';
+      } catch {
+        liveStatus = '⚠️ 확인 실패';
       }
-    } catch {
-      liveStatus = '⚠️ 확인 실패';
-    }
-
-    const fields = [
-      {
-        name: '📢 알림 채널',
-        value: `<#${config.discordChannelId}>`,
-        inline: true,
-      },
-      {
-        name: '📺 치지직 채널',
-        value: config.chzzkChannelName || config.chzzkChannelId,
-        inline: true,
-      },
-      {
-        name: '🔴 현재 방송 상태',
-        value: liveStatus,
-        inline: false,
-      },
-      {
-        name: '⏰ 체크 간격',
-        value: '5분마다 자동 확인',
-        inline: true,
-      },
-      {
-        name: '📅 설정 일시',
-        value: config.setAt
-          ? new Date(config.setAt).toLocaleString('ko-KR')
-          : '알 수 없음',
-        inline: true,
-      },
-    ];
-
-    if (liveTitle) {
-      fields.push({ name: '🎬 현재 방송 제목', value: liveTitle });
+      fields.push({
+        name: `${sub.chzzkChannelName || sub.chzzkChannelId}`,
+        value: `알림 채널: <#${sub.discordChannelId}> · ID: \`${sub.chzzkChannelId}\`\n상태: ${liveStatus}`,
+      });
     }
 
     await interaction.editReply({
       embeds: [
         new EmbedBuilder()
-          .setTitle('📊 LCK 알림 상태')
-          .addFields(fields)
-          .setColor(0x003087)
+          .setTitle(`치지직 방송 알림 목록 (${subs.length}개 · 5분마다 확인)`)
+          .addFields(fields.slice(0, 25))
+          .setColor(0x00ffa3)
           .setTimestamp(),
       ],
     });
   },
 
-  // ============================================
-  // 🔍 치지직 채널 검색
-  // ============================================
   async search(interaction) {
     await interaction.deferReply({ ephemeral: true });
 
     const keyword = interaction.options.getString('검색어');
-
     const results = await searchChzzkChannel(keyword);
 
     if (!results || results.length === 0) {
@@ -238,11 +248,10 @@ module.exports = {
 
     const embed = new EmbedBuilder()
       .setTitle(`🔍 치지직 채널 검색 결과: "${keyword}"`)
-      .setDescription('채널 ID를 복사해서 `/lck알림 설정` 명령어에 사용하세요.')
-      .setColor(0x03c75a); // 치지직 그린 색상
+      .setDescription('채널 ID를 복사해서 `/lck알림 추가` 명령어에 사용하세요.')
+      .setColor(0x03c75a);
 
-    const topResults = results.slice(0, 5);
-    for (const ch of topResults) {
+    for (const ch of results.slice(0, 5)) {
       embed.addFields({
         name: `${ch.isLive ? '🔴' : '⚫'} ${ch.channelName}`,
         value: `채널 ID: \`${ch.channelId}\`\n팔로워: ${ch.followerCount.toLocaleString('ko-KR')}명`,

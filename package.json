@@ -9,6 +9,7 @@
     "start": "node src/index.js",
     "dev": "node --watch src/index.js",
     "deploy-commands": "node src/deploy-commands.js",
+    "sync-guides": "node scripts/sync-guides.js",
     "local:check": "node scripts/check-local-setup.js",
     "local:db:install": "node scripts/local-control.js db:install",
     "local:install": "node scripts/local-control.js install",

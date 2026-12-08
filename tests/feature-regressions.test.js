@@ -115,7 +115,7 @@ test('[KNOWN DEFECT] 새 이벤트의 5분 전 reminder는 participants 누락�
   );
 });
 
-test('[KNOWN DEFECT] 같은 Chzzk 채널을 구독한 두 guild 중 첫 guild에만 알림을 보낸다', async (t) => {
+test('같은 Chzzk 채널을 구독한 두 guild 모두 중복 API 호출 없이 알림을 받는다', async (t) => {
   silenceExpectedLogs(t);
 
   const chzzkChannelId = 'shared-chzzk-channel';
@@ -173,8 +173,8 @@ test('[KNOWN DEFECT] 같은 Chzzk 채널을 구독한 두 guild 중 첫 guild에
   await chzzkService.checkLckLive(client);
 
   assert.equal(httpCalls, 1, '동일 Chzzk 채널 조회는 한 번만 수행한다');
-  assert.deepEqual(fetchedChannels, ['discord-channel-1']);
-  assert.deepEqual(sentChannels, ['discord-channel-1']);
+  assert.deepEqual(fetchedChannels, ['discord-channel-1', 'discord-channel-2']);
+  assert.deepEqual(sentChannels, ['discord-channel-1', 'discord-channel-2']);
 });
 
 test('/멤버 킥과 밴은 Administrator만 실행할 수 있다', async () => {
