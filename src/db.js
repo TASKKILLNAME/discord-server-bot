@@ -100,7 +100,14 @@ async function initDb() {
         PRIMARY KEY (guild_id, user_id)
       );
     `);
-    console.log('✅ DB 초기화 완료 (levels, welcome_settings, lol_tracker, patch_state, patch_channels, titles 테이블)');
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS gemini_channels (
+        guild_id   VARCHAR(20) PRIMARY KEY,
+        channel_id VARCHAR(20) NOT NULL,
+        set_at     TIMESTAMPTZ DEFAULT NOW()
+      );
+    `);
+    console.log('✅ DB 초기화 완료 (levels, welcome_settings, lol_tracker, patch_state, patch_channels, titles, gemini_channels 테이블)');
   } catch (err) {
     console.error('❌ DB 초기화 실패:', err.message);
     console.error('   DATABASE_URL 설정 확인:', process.env.DATABASE_URL ? '있음' : '없음');
