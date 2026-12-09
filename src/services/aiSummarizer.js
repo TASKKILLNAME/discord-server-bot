@@ -1,6 +1,10 @@
 const { buildSummaryPrompt, sectionFields } = require('./patchLayout');
 const Anthropic = require('@anthropic-ai/sdk');
+const axios = require('axios');
 const { AI_MODEL } = require('../constants/aiModel');
+
+const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
+const DEFAULT_GEMINI_MODELS = ['gemini-3.5-flash', 'gemini-3.5-flash-lite'];
 
 // 요약 실패 시 앞에 붙는 표식. 스케줄러가 이걸로 실패를 감지해
 // "AI가 요약했습니다" 문구 대신 실패 안내를 띄운다.
@@ -16,8 +20,10 @@ let client = null;
 
 function getClient() {
   if (!client) {
-    if (!process.env.ANTHROPIC_API_KEY) {
-      console.error('❌ ANTHROPIC_API_KEY가 설정되지 않았습니다.');
+    if (!process.env.ANTHROPIC_API_KEY?.trim()) {
+      if (!process.env.GEMINI_API_KEY?.trim()) {
+        console.error('❌ ANTHROPIC_API_KEY / GEMINI_API_KEY가 모두 설정되지 않았습니다.');
+      }
       return null;
     }
     client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
@@ -58,23 +64,94 @@ async function callClaude(anthropic, prompt, label) {
   throw lastErr;
 }
 
+function getGeminiModelList() {
+  const custom = process.env.GEMINI_MODEL?.trim();
+  return custom
+    ? [custom, ...DEFAULT_GEMINI_MODELS.filter((m) => m !== custom)]
+    : DEFAULT_GEMINI_MODELS;
+}
+
+/**
+ * Gemini REST API 호출 (Claude 키 미설정 또는 호출 실패 시 폴백)
+ */
+async function callGemini(prompt, label) {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) return null;
+
+  let lastErr = null;
+  for (const model of getGeminiModelList()) {
+    try {
+      const { data } = await axios.post(
+        `${GEMINI_API_BASE}/${encodeURIComponent(model)}:generateContent`,
+        {
+          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          generationConfig: {
+            maxOutputTokens: 8192,
+            temperature: 0.3,
+          },
+        },
+        {
+          headers: { 'x-goog-api-key': apiKey },
+          timeout: 45_000,
+        }
+      );
+      const parts = data?.candidates?.[0]?.content?.parts || [];
+      const text = parts.map((p) => p.text || '').join('').trim();
+      if (!text) throw new Error('EMPTY_RESPONSE');
+      console.log(`✨ [${label}] Gemini(${model})로 패치노트 요약 완료`);
+      return text;
+    } catch (err) {
+      lastErr = err;
+      const status = err?.response?.status;
+      console.error(
+        `❌ [${label}] Gemini 요약 실패 model=${model} status=${status || 'network'}: ${err.message}`
+      );
+      if (status === 404 || status === 429 || status === 503) {
+        continue;
+      }
+      break;
+    }
+  }
+
+  throw lastErr || new Error('GEMINI_UNAVAILABLE');
+}
+
+async function generateSummaryWithFallback(prompt, label) {
+  const anthropic = getClient();
+  let claudeErr = null;
+
+  if (anthropic) {
+    try {
+      return await callClaude(anthropic, prompt, label);
+    } catch (err) {
+      claudeErr = err;
+    }
+  }
+
+  if (process.env.GEMINI_API_KEY?.trim()) {
+    try {
+      return await callGemini(prompt, label);
+    } catch (geminiErr) {
+      const reason = claudeErr
+        ? `Claude(${claudeErr.status || 'network'}) & Gemini(${geminiErr?.response?.status || 'network'}) 실패`
+        : `Gemini(${geminiErr?.response?.status || 'network'}) — ${geminiErr.message}`;
+      return getFallbackSummary(reason);
+    }
+  }
+
+  if (claudeErr) {
+    return getFallbackSummary(`${claudeErr.status || 'network'} — ${claudeErr.message}`);
+  }
+  return getFallbackSummary('ANTHROPIC_API_KEY / GEMINI_API_KEY가 설정되지 않았습니다');
+}
+
 /**
  * 패치노트를 AI로 요약
  * 챔피언 변경, 아이템 변경, 시스템 변경으로 분류
  */
 async function summarizePatchNotes(patchData) {
-  const anthropic = getClient();
-  if (!anthropic) {
-    return getFallbackSummary('ANTHROPIC_API_KEY가 설정되지 않았습니다');
-  }
-
   const prompt = buildSummaryPrompt('lol', patchData);
-
-  try {
-    return await callClaude(anthropic, prompt, '롤');
-  } catch (err) {
-    return getFallbackSummary(`${err.status || 'network'} — ${err.message}`);
-  }
+  return generateSummaryWithFallback(prompt, '롤');
 }
 
 /**
@@ -111,18 +188,7 @@ function formatForDiscord(summary, patchData) {
  * 챔피언/아이템/시스템 변경사항을 JSON으로 분리
  */
 async function extractStructuredPatchData(patchData) {
-  const anthropic = getClient();
-  if (!anthropic) return null;
-
-  try {
-    const message = await anthropic.messages.create({
-      model: AI_MODEL,
-      max_tokens: 8000,
-      thinking: { type: 'disabled' },
-      messages: [
-        {
-          role: 'user',
-          content: `다음 패치노트에서 챔피언 변경사항, 아이템 변경사항, 시스템 변경사항을 JSON으로 추출해라.
+  const prompt = `다음 패치노트에서 챔피언 변경사항, 아이템 변경사항, 시스템 변경사항을 JSON으로 추출해라.
 반드시 아래 JSON 형식으로만 응답해라 (설명 없이 순수 JSON만):
 
 {
@@ -138,21 +204,43 @@ async function extractStructuredPatchData(patchData) {
 - 변경이 없는 카테고리는 빈 배열 []
 
 패치노트:
-${patchData.content}`,
-        },
-      ],
-    });
+${patchData.content}`;
 
-    const jsonStr = message.content[0].text
+  const anthropic = getClient();
+  let rawText = null;
+
+  if (anthropic) {
+    try {
+      const message = await anthropic.messages.create({
+        model: AI_MODEL,
+        max_tokens: 8000,
+        thinking: { type: 'disabled' },
+        messages: [{ role: 'user', content: prompt }],
+      });
+      rawText = message.content[0].text;
+    } catch (err) {
+      console.error(
+        `패치 데이터 구조화 실패: model=${AI_MODEL} status=${err.status} type=${err.type}: ${err.message}`
+      );
+    }
+  }
+
+  if (!rawText && process.env.GEMINI_API_KEY?.trim()) {
+    try {
+      rawText = await callGemini(prompt, '구조화');
+    } catch {}
+  }
+  if (!rawText) return null;
+
+  try {
+    const jsonStr = rawText
       .replace(/```json\n?/g, '')
       .replace(/```\n?/g, '')
       .trim();
 
     return JSON.parse(jsonStr);
   } catch (err) {
-    console.error(
-      `패치 데이터 구조화 실패: model=${AI_MODEL} status=${err.status} type=${err.type}: ${err.message}`
-    );
+    console.error(`패치 데이터 JSON 파싱 실패: ${err.message}`);
     return null;
   }
 }
@@ -162,18 +250,8 @@ ${patchData.content}`,
 // ============================================
 
 async function summarizeTftPatchNotes(patchData) {
-  const anthropic = getClient();
-  if (!anthropic) {
-    return getFallbackSummary('ANTHROPIC_API_KEY가 설정되지 않았습니다');
-  }
-
   const prompt = buildSummaryPrompt('tft', patchData);
-
-  try {
-    return await callClaude(anthropic, prompt, 'TFT');
-  } catch (err) {
-    return getFallbackSummary(`${err.status || 'network'} — ${err.message}`);
-  }
+  return generateSummaryWithFallback(prompt, 'TFT');
 }
 
 function formatTftForDiscord(summary, patchData) {
