@@ -352,7 +352,9 @@ test('현재 결함 재현: trailing slash만 달라도 이미 처리한 URL을 
 
 test('AI key가 없으면 LoL/TFT 모두 원문 대신 명시적 실패 요약을 만든다', async () => {
   const originalApiKey = process.env.ANTHROPIC_API_KEY;
+  const originalGeminiKey = process.env.GEMINI_API_KEY;
   delete process.env.ANTHROPIC_API_KEY;
+  delete process.env.GEMINI_API_KEY;
 
   try {
     const ai = loadAiSummarizerWithoutApiKey();
@@ -376,7 +378,96 @@ test('AI key가 없으면 LoL/TFT 모두 원문 대신 명시적 실패 요약�
   } finally {
     if (originalApiKey === undefined) delete process.env.ANTHROPIC_API_KEY;
     else process.env.ANTHROPIC_API_KEY = originalApiKey;
+    if (originalGeminiKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = originalGeminiKey;
   }
+});
+
+test('ANTHROPIC_API_KEY가 없거나 Claude가 실패하면 GEMINI_API_KEY로 자동 폴백해 패치노트를 요약한다', async () => {
+  const originalAnthropic = process.env.ANTHROPIC_API_KEY;
+  const originalGemini = process.env.GEMINI_API_KEY;
+  const calledModels = [];
+
+  try {
+    // 1) ANTHROPIC_API_KEY 없음 + GEMINI_API_KEY 있음 → Gemini로 바로 요약
+    delete process.env.ANTHROPIC_API_KEY;
+    process.env.GEMINI_API_KEY = 'fake-gemini-key';
+
+    const aiNoClaude = loadModule('src/services/aiSummarizer.js', {
+      '@anthropic-ai/sdk': class MustNotConstruct {
+        constructor() { throw new Error('should not construct Anthropic without key'); }
+      },
+      axios: {
+        post: async (url) => {
+          calledModels.push(url);
+          return {
+            data: {
+              candidates: [{ content: { parts: [{ text: '## 패치 요약\n시즌 마지막 밸런스 조정입니다.\n## 챔피언 상향\n• **아리** — Q 피해량 증가' }] } }],
+            },
+          };
+        },
+      },
+      '../constants/aiModel': { AI_MODEL: 'offline-test-model' },
+    });
+
+    const summary1 = await aiNoClaude.summarizePatchNotes({
+      title: '리그 오브 레전드 26.24 패치 노트',
+      url: 'https://example.invalid/26-24',
+      content: '아리 Q 피해량 증가',
+    });
+    assert.ok(!summary1.startsWith(aiNoClaude.SUMMARY_FAILED_MARKER));
+    assert.match(summary1, /아리/);
+    assert.equal(calledModels.length, 1);
+
+    // 2) ANTHROPIC_API_KEY 있음 + Claude 401 실패 → Gemini로 자동 폴백
+    process.env.ANTHROPIC_API_KEY = 'fake-claude-key';
+    const aiClaudeFails = loadModule('src/services/aiSummarizer.js', {
+      '@anthropic-ai/sdk': class FailingAnthropic {
+        constructor() {
+          this.messages = {
+            create: async () => {
+              const err = new Error('Unauthorized');
+              err.status = 401;
+              throw err;
+            },
+          };
+        }
+      },
+      axios: {
+        post: async (url) => {
+          calledModels.push(url);
+          return {
+            data: {
+              candidates: [{ content: { parts: [{ text: '## 패치 요약\n제미나이 폴백 요약 성공' }] } }],
+            },
+          };
+        },
+      },
+      '../constants/aiModel': { AI_MODEL: 'offline-test-model' },
+    });
+
+    const summary2 = await aiClaudeFails.summarizePatchNotes({
+      title: '리그 오브 레전드 26.24 패치 노트',
+      url: 'https://example.invalid/26-24',
+      content: '변경사항',
+    });
+    assert.match(summary2, /제미나이 폴백 요약 성공/);
+    assert.equal(calledModels.length, 2);
+  } finally {
+    if (originalAnthropic === undefined) delete process.env.ANTHROPIC_API_KEY;
+    else process.env.ANTHROPIC_API_KEY = originalAnthropic;
+    if (originalGemini === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = originalGemini;
+  }
+});
+
+test('shortPatchTitle은 Riot 카드의 ISO 타임스탬프(00.000Z)를 버전으로 오매칭하지 않는다', () => {
+  const { shortPatchTitle } = require('../src/services/patchLayout');
+  assert.equal(
+    shortPatchTitle('게임 업데이트2026-12-08T19:00:00.000Z리그 오브 레전드 26.24 패치 노트2026년 마지막 패치!'),
+    '26.24 패치'
+  );
+  assert.equal(shortPatchTitle('리그 오브 레전드 26.23 패치 노트'), '26.23 패치');
 });
 
 test('정상 요약은 게임별 formatter에서 section field 레이아웃으로 변환된다', () => {

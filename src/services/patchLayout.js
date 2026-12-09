@@ -192,9 +192,10 @@ function formatSectionHeading(sectionName, count) {
   return count > 0 ? `### ${prefix}${sectionName} (${count})` : `### ${prefix}${sectionName}`;
 }
 
-/** "리그 오브 레전드 26.23 패치 노트" → "26.23 패치" */
+/** "리그 오브 레전드 26.23 패치 노트" → "26.23 패치" (ISO 타임스탬프의 00.000 오매칭 방지) */
 function shortPatchTitle(title) {
-  const version = /(\d+\.\d+)/.exec(title || '')?.[1];
+  const cleaned = String(title || '').replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z/g, ' ');
+  const version = /(?<!\d)(\d{1,2}\.\d{1,2})(?!\d)/.exec(cleaned)?.[1] || /(\d+\.\d+)/.exec(cleaned)?.[1];
   return version ? `${version} 패치` : title;
 }
 
